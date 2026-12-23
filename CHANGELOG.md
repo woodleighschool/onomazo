@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.3](https://github.com/woodleighschool/onomazo/compare/v0.2.2...v0.2.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **go:** update module cel.dev/cel-go (v0.33.4 → v0.33.5) ([#177](https://github.com/woodleighschool/onomazo/issues/177)) ([0e5f051](https://github.com/woodleighschool/onomazo/commit/0e5f051079c9e6587642c374449570e300172e27))
+* **go:** update module github.com/mattn/go-runewidth (v0.0.33 → v0.0.34) ([#181](https://github.com/woodleighschool/onomazo/issues/181)) ([61a8f3f](https://github.com/woodleighschool/onomazo/commit/61a8f3f8bb40dfdcc46c9233d1b2553b25c7bef7))
+* **go:** update module github.com/microsoftgraph/msgraph-sdk-go (v1.108.0 → v1.109.0) ([#175](https://github.com/woodleighschool/onomazo/issues/175)) ([2138c1e](https://github.com/woodleighschool/onomazo/commit/2138c1e19e340c0832892fbdd3551a3a98bdff8e))
+
 ## [0.2.2](https://github.com/woodleighschool/onomazo/compare/v0.2.1...v0.2.2) (2026-12-17)
 
 
