@@ -15,23 +15,13 @@ type reconciler interface {
 
 func runLoop(ctx context.Context, interval time.Duration, service reconciler, logger *slog.Logger) {
 	initialCycle := true
-	for {
+	for ctx.Err() == nil {
 		_ = runCycle(ctx, service, logger, initialCycle)
 		initialCycle = false
-		if ctx.Err() != nil {
-			return
-		}
-		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			return
-		case <-timer.C:
+		case <-time.After(interval):
 		}
 	}
 }
@@ -39,11 +29,13 @@ func runLoop(ctx context.Context, interval time.Duration, service reconciler, lo
 func runCycle(ctx context.Context, service reconciler, logger *slog.Logger, initialCycle bool) error {
 	started := time.Now()
 	results, err := service.Reconcile(ctx, true)
+	for _, result := range results {
+		if ctx.Err() == nil || result.Action == app.ActionSubmitted {
+			logResult(logger, result, initialCycle)
+		}
+	}
 	if ctx.Err() != nil {
 		return err
-	}
-	for _, result := range results {
-		logResult(logger, result, initialCycle)
 	}
 	attributes := []any{
 		"devices", len(results),

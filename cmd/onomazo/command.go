@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -34,7 +35,7 @@ func newRootCommand() (*cobra.Command, *commandOutput) {
 	command.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		return output.start(cmd)
 	}
-	command.SetVersionTemplate(fmt.Sprintf("onomazo %s (commit %s, built %s)\n", version, commit, date))
+	command.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	command.PersistentFlags().Bool("no-progress", false, "Disable terminal progress")
 	command.PersistentFlags().StringArrayVar(
 		&c.configPaths,
@@ -62,23 +63,30 @@ func defaultConfigPaths() []string {
 }
 
 func (c *cli) validateCommand() *cobra.Command {
-	return &cobra.Command{
+	var jsonOutput bool
+	command := &cobra.Command{
 		Use:   "validate",
 		Short: "Validate configuration and naming expressions",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			if _, err := c.loadConfig(command); err != nil {
-				return fmt.Errorf("validate configuration: %w", err)
+				return err
 			}
-			_, err := fmt.Fprintln(command.OutOrStdout(), newTextStyle(command.OutOrStdout()).paint("✓ Configuration is valid.", color.FgHiGreen))
+			if jsonOutput {
+				return json.NewEncoder(command.OutOrStdout()).Encode(struct {
+					Valid bool `json:"valid"`
+				}{true})
+			}
+			_, err := fmt.Fprintln(command.OutOrStdout(), newTextStyle(command.OutOrStdout()).result("✓", color.FgHiGreen, "Configuration"), "valid")
 			return err
 		},
 	}
+	command.Flags().BoolVar(&jsonOutput, "json", false, "Write the validation result as JSON")
+	return command
 }
 
 func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
-	var includeUnchanged bool
-	var jsonOutput bool
+	options := reportOptions{apply: apply}
 	name, description := "plan", "Fetch complete snapshots and print a read-only reconciliation plan"
 	if apply {
 		name, description = "apply", "Apply one reconciliation cycle and print its result"
@@ -106,7 +114,7 @@ func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
 			if results == nil {
 				return errors.Join(reconcileErr, closeErr)
 			}
-			if err := writeReport(command.OutOrStdout(), jsonOutput, includeUnchanged, apply, results, errors.Join(reconcileErr, closeErr)); err != nil {
+			if err := writeReport(command.OutOrStdout(), options, results, errors.Join(reconcileErr, closeErr)); err != nil {
 				return errors.Join(reconcileErr, closeErr, err)
 			}
 			if reconcileErr != nil {
@@ -115,8 +123,8 @@ func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
 			return closeErr
 		},
 	}
-	command.Flags().BoolVar(&includeUnchanged, "all", false, "Include unchanged devices in the human report")
-	command.Flags().BoolVar(&jsonOutput, "json", false, "Write the final report as JSON")
+	command.Flags().BoolVarP(&options.verbose, "verbose", "v", false, "Show all devices, rules, users and submission attempts")
+	command.Flags().BoolVar(&options.json, "json", false, "Write the final report as JSON")
 	return command
 }
 
@@ -169,21 +177,26 @@ func newSchemaCommand() *cobra.Command {
 }
 
 func newVersionCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Show version information",
-		Args:  cobra.NoArgs,
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use: "version", Short: "Print build information", Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintf(command.OutOrStdout(), "onomazo %s (commit %s, built %s)\n", version, commit, date)
+			out := command.OutOrStdout()
+			if jsonOutput {
+				return json.NewEncoder(out).Encode(map[string]string{"version": version, "commit": commit, "date": date})
+			}
+			_, err := fmt.Fprintf(out, "onomazo %s (commit %s, built %s)\n", version, commit, date)
 			return err
 		},
 	}
+	command.Flags().BoolVar(&jsonOutput, "json", false, "Write one JSON report")
+	return command
 }
 
 func (c *cli) loadConfig(command *cobra.Command) (*config.Config, error) {
 	cfg, err := config.Load(c.configPaths...)
 	if err != nil {
-		return nil, fmt.Errorf("load configuration: %w", err)
+		return nil, fmt.Errorf("config: %w", err)
 	}
 	if c.output.daemon && !command.Flags().Changed("log-level") {
 		c.output.threshold.Set(cfg.ParsedLevel)

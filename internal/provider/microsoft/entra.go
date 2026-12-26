@@ -2,22 +2,20 @@ package microsoft
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
-	"sort"
+	"strings"
 
+	"github.com/microsoftgraph/msgraph-sdk-go/models/odataerrors"
 	graphusers "github.com/microsoftgraph/msgraph-sdk-go/users"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/woodleighschool/onomazo/internal/domain"
 )
 
 const checkMemberGroupsLimit = 20
-
-type resolvedUser struct {
-	identifier string
-	user       domain.User
-	err        error
-}
 
 // ResolveUsers fetches only the distinct inventory-associated users and configured group aliases.
 func (c *Client) ResolveUsers(
@@ -38,42 +36,31 @@ func (c *Client) ResolveUsers(
 	}
 	groupIDs, aliasesByID := prepareGroupAliases(groupAliases)
 
-	jobs := make(chan string, len(identifiers))
-	results := make(chan resolvedUser, len(identifiers))
-	for _, identifier := range identifiers {
-		jobs <- identifier
-	}
-	close(jobs)
-	workerCount := min(concurrency, len(identifiers))
-	for range workerCount {
-		go func() {
-			for identifier := range jobs {
-				user, err := c.resolveUser(ctx, identifier, groupIDs, aliasesByID)
-				results <- resolvedUser{identifier: identifier, user: user, err: err}
+	results := make([]domain.User, len(identifiers))
+	group, workerCtx := errgroup.WithContext(ctx)
+	group.SetLimit(concurrency)
+	for index, identifier := range identifiers {
+		if workerCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			user, err := c.resolveUser(workerCtx, identifier, groupIDs, aliasesByID)
+			if err != nil {
+				return fmt.Errorf("resolve Entra user: %w", err)
 			}
-		}()
+			results[index] = user
+			return nil
+		})
 	}
-
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	users := make(map[string]domain.User, len(identifiers))
-	errorsByIdentifier := make(map[string]error)
-	for range identifiers {
-		result := <-results
-		if result.err != nil {
-			if status, ok := StatusCode(result.err); ok && status == 404 {
-				users[result.identifier] = domain.User{}
-				continue
-			}
-			errorsByIdentifier[result.identifier] = result.err
-			continue
-		}
-		users[result.identifier] = result.user
-	}
-	if len(errorsByIdentifier) != 0 {
-		for _, identifier := range identifiers {
-			if err := errorsByIdentifier[identifier]; err != nil {
-				return nil, fmt.Errorf("resolve Entra user: %w", err)
-			}
-		}
+	for index, identifier := range identifiers {
+		users[identifier] = results[index]
 	}
 	return users, nil
 }
@@ -99,10 +86,16 @@ func (c *Client) resolveUser(
 		},
 	)
 	if err != nil {
-		return domain.User{}, err
+		if failure, ok := errors.AsType[*odataerrors.ODataError](err); ok && failure.GetStatusCode() == http.StatusNotFound && failure.GetErrorEscaped() != nil {
+			switch dereference(failure.GetErrorEscaped().GetCode()) {
+			case "Request_ResourceNotFound", "ResourceNotFound":
+				return domain.User{}, nil
+			}
+		}
+		return domain.User{}, requestError{err}
 	}
-	if response == nil {
-		return domain.User{}, fmt.Errorf("graph returned no user")
+	if response == nil || dereference(response.GetId()) == "" {
+		return domain.User{}, fmt.Errorf("graph returned no user ID")
 	}
 	groups, err := c.checkGroupAliases(ctx, dereference(response.GetId()), groupIDs, aliasesByID)
 	if err != nil {
@@ -128,26 +121,26 @@ func (c *Client) checkGroupAliases(
 	if len(groupIDs) == 0 {
 		return nil, nil
 	}
-	if userID == "" {
-		return nil, fmt.Errorf("resolved Entra user has no ID")
-	}
 	aliases := make(map[string]struct{})
-	for start := 0; start < len(groupIDs); start += checkMemberGroupsLimit {
-		end := min(start+checkMemberGroupsLimit, len(groupIDs))
+	for batch := range slices.Chunk(groupIDs, checkMemberGroupsLimit) {
 		body := graphusers.NewItemCheckMemberGroupsPostRequestBody()
-		body.SetGroupIds(groupIDs[start:end])
+		body.SetGroupIds(batch)
 		response, err := c.graph.Users().ByUserId(userID).CheckMemberGroups().PostAsCheckMemberGroupsPostResponse(
 			ctx,
 			body,
 			nil,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("check Entra groups: %w", err)
+			return nil, fmt.Errorf("check Entra groups: %w", requestError{err})
 		}
-		if response == nil {
-			return nil, fmt.Errorf("check Entra groups: Graph returned no response")
+		if response == nil || response.GetValue() == nil {
+			return nil, fmt.Errorf("check Entra groups: Graph returned no collection")
 		}
 		for _, groupID := range response.GetValue() {
+			groupID = strings.ToLower(groupID)
+			if !slices.Contains(batch, groupID) {
+				return nil, fmt.Errorf("check Entra groups: Graph returned an unrequested group")
+			}
 			for _, alias := range aliasesByID[groupID] {
 				aliases[alias] = struct{}{}
 			}
@@ -157,7 +150,7 @@ func (c *Client) checkGroupAliases(
 	for alias := range aliases {
 		result = append(result, alias)
 	}
-	sort.Strings(result)
+	slices.Sort(result)
 	return result, nil
 }
 
@@ -165,16 +158,17 @@ func prepareGroupAliases(groupAliases map[string][]string) ([]string, map[string
 	aliasesByID := make(map[string][]string)
 	for alias, groupIDs := range groupAliases {
 		for _, groupID := range groupIDs {
-			aliasesByID[groupID] = append(aliasesByID[groupID], alias)
+			id := strings.ToLower(groupID)
+			aliasesByID[id] = append(aliasesByID[id], alias)
 		}
 	}
 	groupIDs := make([]string, 0, len(aliasesByID))
 	for groupID, aliases := range aliasesByID {
-		sort.Strings(aliases)
+		slices.Sort(aliases)
 		aliasesByID[groupID] = slices.Compact(aliases)
 		groupIDs = append(groupIDs, groupID)
 	}
-	sort.Strings(groupIDs)
+	slices.Sort(groupIDs)
 	return groupIDs, aliasesByID
 }
 
@@ -185,7 +179,7 @@ func uniqueSorted(values []string) []string {
 			result = append(result, value)
 		}
 	}
-	sort.Strings(result)
+	slices.Sort(result)
 	return slices.Compact(result)
 }
 

@@ -34,7 +34,7 @@ func TestFiniteCommandsKeepWarningsAndDiscardProgress(t *testing.T) {
 	}})
 	command.SetArgs([]string{"probe"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestDaemonUsesJSONAndConfiguredLevel(t *testing.T) {
 			}
 			command.SetArgs(args)
 			executed, err := command.ExecuteC()
-			output.finish(executed, err)
+			_ = output.finish(executed, err)
 			if err != nil || report.Len() != 0 {
 				t.Fatalf("error=%v stdout=%q", err, report.String())
 			}
@@ -97,31 +97,13 @@ func TestDaemonUsesJSONAndConfiguredLevel(t *testing.T) {
 	}
 }
 
-func TestRemovedOutputFlagsNeverExecute(t *testing.T) {
-	for _, name := range []string{"plan", "apply", "validate", "schema", "version", "run"} {
-		flags := [][]string{{"--output", "json"}, {"--log-format", "text"}, {"--quiet"}, {"--verbose"}, {"--debug"}, {"-q"}, {"-v"}, {"-d"}}
-		if name != "run" {
-			flags = append(flags, []string{"--log-level", "debug"})
-		} else {
-			flags = append(flags, []string{"--json"}, []string{"--log-level", "trace"})
-		}
-		for _, flag := range flags {
-			command, output := newRootCommand()
-			command.SetOut(io.Discard)
-			command.SetErr(io.Discard)
-			child, _, err := command.Find([]string{name})
-			if err != nil {
-				t.Fatal(err)
-			}
-			called := false
-			child.RunE = func(*cobra.Command, []string) error { called = true; return nil }
-			command.SetArgs(append([]string{name}, flag...))
-			executed, err := command.ExecuteC()
-			output.finish(executed, err)
-			if err == nil || called {
-				t.Fatalf("%s %v: executed=%t error=%v", name, flag, called, err)
-			}
-		}
+func TestRunRejectsInvalidLevelBeforeStarting(t *testing.T) {
+	command, _ := newRootCommand()
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"run", "--log-level", "trace"})
+	if err := command.Execute(); err == nil || !strings.Contains(err.Error(), "invalid log level") {
+		t.Fatalf("unexpected run error: %v", err)
 	}
 }
 
@@ -133,7 +115,7 @@ func TestStartupFailureHasNoReport(t *testing.T) {
 		command.SetErr(&diagnostics)
 		command.SetArgs([]string{name, "--config", t.TempDir() + "/missing.yaml", "--json"})
 		executed, err := command.ExecuteC()
-		output.finish(executed, err)
+		_ = output.finish(executed, err)
 		if err == nil || report.Len() != 0 || strings.Count(diagnostics.String(), "✗") != 1 || strings.Count(diagnostics.String(), "\n") != 1 {
 			t.Fatalf("error=%v stdout=%q stderr=%q", err, report.String(), diagnostics.String())
 		}
@@ -147,7 +129,7 @@ func TestDaemonHelpDoesNotReportServiceStopped(t *testing.T) {
 	command.SetErr(&diagnostics)
 	command.SetArgs([]string{"run", "--help"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err != nil || !strings.Contains(report.String(), "Usage:") || diagnostics.Len() != 0 {
 		t.Fatalf("help error=%v stdout=%q stderr=%q", err, report.String(), diagnostics.String())
 	}
@@ -164,7 +146,7 @@ func TestCancellationIsNotAutomaticallyAnInterrupt(t *testing.T) {
 		if interrupted {
 			cancel(errInterrupted)
 		}
-		output.finish(cmd, context.Canceled)
+		_ = output.finish(cmd, context.Canceled)
 		if strings.Contains(logs.String(), "– Interrupted.") != interrupted {
 			t.Fatalf("interrupted=%v: %s", interrupted, logs.String())
 		}

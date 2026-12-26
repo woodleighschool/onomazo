@@ -57,8 +57,24 @@ func TestValidateAcceptsOrderedConfigurationFiles(t *testing.T) {
 	if err := command.Execute(); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
-	if got, want := output.String(), "✓ Configuration is valid.\n"; got != want {
+	if got, want := output.String(), "✓ Configuration: valid\n"; got != want {
 		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+func TestValidateJSONIsOneDocument(t *testing.T) {
+	cmd, _ := newRootCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"validate", "--json", "--config", writeCommandConfig(t, t.TempDir(), "base.yaml", commandConfig)})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Valid bool `json:"valid"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Valid {
+		t.Fatalf("validation result = %q, error %v", out.String(), err)
 	}
 }
 
@@ -97,7 +113,7 @@ func TestReconciliationCommandsReportPolicyAndPartialSubmission(t *testing.T) {
 			}
 			submissions.Add(1)
 			if strings.HasSuffix(request.URL.Path, "/2") {
-				http.Error(response, "rename rejected", http.StatusBadRequest)
+				http.Error(response, "rejected fixture-secret", http.StatusBadRequest)
 			} else {
 				response.WriteHeader(http.StatusNoContent)
 			}
@@ -136,7 +152,7 @@ naming:
 		command.SetErr(&stderr)
 		command.SetArgs([]string{name, "--config", path, "--json"})
 		executed, err := command.ExecuteC()
-		output.finish(executed, err)
+		err = output.finish(executed, err)
 		if (err != nil) != (name == "apply") {
 			t.Fatalf("%s error = %v", name, err)
 		}
@@ -156,7 +172,7 @@ naming:
 			if submissions.Load() != 0 || report.Devices[0].Action != app.ActionPlanned || stderr.Len() != 0 {
 				t.Fatalf("plan submitted requests or printed diagnostics: %s", stderr.String())
 			}
-		} else if submissions.Load() != 2 || report.Devices[0].Action != app.ActionSubmitted || report.Devices[1].Action != app.ActionFailed || report.Error == "" || !strings.Contains(stderr.String(), "rename rejected") || strings.Count(stderr.String(), "\n") != 1 {
+		} else if submissions.Load() != 2 || report.Devices[0].Action != app.ActionSubmitted || report.Devices[1].Action != app.ActionFailed || !strings.Contains(report.Error, "HTTP 400") || !strings.Contains(stderr.String(), "HTTP 400") || strings.Contains(stderr.String()+report.Error+report.Devices[1].Error, "fixture-secret") || strings.Count(stderr.String(), "\n") != 1 {
 			t.Fatalf("apply report=%#v stderr=%s", report, stderr.String())
 		}
 	}
@@ -168,7 +184,7 @@ naming:
 	command.SetErr(&stderr)
 	command.SetArgs([]string{"plan", "--config", path, "--json"})
 	executed, err := command.ExecuteC()
-	output.finish(executed, err)
+	err = output.finish(executed, err)
 	if err == nil || stdout.Len() != 0 || strings.Count(stderr.String(), "✗") != 1 {
 		t.Fatalf("inventory failure: error=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 	}

@@ -18,7 +18,7 @@ func TestSignalCancelsThenExits(t *testing.T) {
 		t.Skip("process interrupts are not supported on Windows")
 	}
 	if os.Getenv("ONOMAZO_SIGNAL_TEST") == "1" {
-		ctx, stop := signalContext()
+		ctx, stop, _ := signalContext()
 		defer stop()
 		fmt.Println("ready")
 		<-ctx.Done()

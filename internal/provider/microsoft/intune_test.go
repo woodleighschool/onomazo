@@ -132,7 +132,22 @@ func TestRenameIntuneDevicePreservesGraphStatus(t *testing.T) {
 		t.Fatal("RenameIntuneDevice() error = nil, want Graph error")
 	}
 	status, ok := StatusCode(err)
+	if strings.Contains(err.Error(), "rename rejected") {
+		t.Error("remote message in rename error")
+	}
 	if !ok || status != http.StatusBadRequest {
 		t.Errorf("StatusCode() = %d, %t, want 400, true", status, ok)
+	}
+}
+
+func TestListIntuneDevicesRejectsIncompleteContinuation(t *testing.T) {
+	client := newTestClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("$skiptoken") != "" {
+			return jsonResponse(200, map[string]any{}), nil
+		}
+		return jsonResponse(200, map[string]any{"value": []any{map[string]string{"id": "one"}}, "@odata.nextLink": "https://graph.test/v1.0/deviceManagement/managedDevices?$skiptoken=private-marker"}), nil
+	}))
+	if devices, err := client.ListIntuneDevices(t.Context(), "intune"); err == nil || strings.Contains(err.Error(), "private-marker") || len(devices) != 0 {
+		t.Errorf("incomplete inventory = %+v, err %v", devices, err)
 	}
 }

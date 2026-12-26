@@ -160,7 +160,7 @@ func (s *Service) Reconcile(ctx context.Context, apply bool) (result []Result, r
 		return results, nil
 	}
 	done = s.stage(ctx, "Applying device names")
-	return s.apply(ctx, results, devicesByKey, now)
+	return s.apply(ctx, results, devicesByKey, renames)
 }
 
 func (s *Service) listDevices(ctx context.Context) ([]domain.Device, error) {
@@ -241,6 +241,9 @@ func (s *Service) resolveUsers(
 		if device.UserID == "" {
 			continue
 		}
+		if _, seen := active[device.UserID]; seen {
+			continue
+		}
 		active[device.UserID] = struct{}{}
 		cached, found := s.users[device.UserID]
 		if !found || !now.Before(cached.refreshedAt.Add(s.identityTTL)) {
@@ -268,126 +271,75 @@ func (s *Service) resolveUsers(
 	return users, nil
 }
 
-func (s *Service) apply(
-	ctx context.Context,
-	results []Result,
-	devices map[state.Key]domain.Device,
-	now time.Time,
-) ([]Result, error) {
-	type job struct {
-		index    int
-		decision state.Decision
-		device   domain.Device
-	}
-	var jobs []job
-	for index := range results {
+func (s *Service) apply(ctx context.Context, results []Result, devices map[state.Key]domain.Device, renames int) ([]Result, error) {
+	for i := range results {
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		result := &results[index]
-		key := itemKey(result.Item)
-		stateSerial := stateSerialNumber(result.ID, result.SerialNumber)
-		if result.Status != planner.StatusRename {
-			if _, err := s.ledger.Observe(key, stateSerial, result.CurrentName); err != nil {
-				result.Error = err.Error()
-				return results, fmt.Errorf(
-					"observe rename state for %s/%s/%s: %w",
-					result.Source,
-					result.Namespace,
-					result.ID,
-					err,
-				)
-			}
+		result := &results[i]
+		if result.Status == planner.StatusRename {
 			continue
 		}
-		decision, err := s.ledger.Prepare(
-			key,
-			stateSerial,
-			result.CurrentName,
-			result.DesiredName,
-			now,
-			s.renameRetryAfter,
-			s.renameMaxAttempts,
-		)
-		if err != nil {
+		if _, err := s.ledger.Observe(itemKey(result.Item), stateSerialNumber(result.ID, result.SerialNumber), result.CurrentName); err != nil {
 			result.Error = err.Error()
-			return results, fmt.Errorf(
-				"prepare rename for %s/%s/%s: %w",
-				result.Source,
-				result.Namespace,
-				result.ID,
-				err,
-			)
-		}
-		result.Attempts = decision.Attempts
-		result.RetryAt = decision.RetryAt
-		switch decision.Disposition {
-		case state.DispositionFailed:
-			result.Action = ActionFailed
-			result.Error = decision.Failure
-		case state.DispositionPending:
-			result.Action = ActionPending
-		case state.DispositionSubmit:
-			jobs = append(jobs, job{index: index, decision: decision, device: devices[key]})
-		case state.DispositionObserved:
-			result.Action = ""
-		default:
-			result.Error = fmt.Sprintf("unknown rename disposition %q", decision.Disposition)
-			return results, fmt.Errorf(
-				"prepare rename for %s/%s/%s: unknown disposition %q",
-				result.Source,
-				result.Namespace,
-				result.ID,
-				decision.Disposition,
-			)
+			return results, fmt.Errorf("observe rename state for %s/%s/%s: %w", result.Source, result.Namespace, result.ID, err)
 		}
 	}
 
+	// Reserve an attempt only when a worker can submit it. An interrupted
+	// cycle must leave queued devices eligible on the next run.
+	group, dispatch := errgroup.WithContext(ctx)
+	group.SetLimit(s.concurrency)
+	var progress sync.Mutex
 	completed := 0
-	var progressMu sync.Mutex
-	s.logger.InfoContext(ctx, "Applying device names", "progress", true, "current", 0, "total", len(jobs), "unit", "attempts")
-	jobChannel := make(chan job, len(jobs))
-	for _, item := range jobs {
-		jobChannel <- item
-	}
-	close(jobChannel)
-	workerCount := min(s.concurrency, len(jobs))
-	var waitGroup sync.WaitGroup
-	waitGroup.Add(workerCount)
-	for range workerCount {
-		go func() {
-			defer waitGroup.Done()
-			for item := range jobChannel {
-				if err := ctx.Err(); err != nil {
-					result := &results[item.index]
-					result.Action = ActionPending
-					result.Error = err.Error()
-					result.RetryAt = item.decision.RetryAt
-					continue
-				}
-				s.submitRename(ctx, &results[item.index], item.device, item.decision)
-				progressMu.Lock()
-				completed++
-				s.logger.InfoContext(ctx, "Applying device names", "progress", true, "current", completed, "total", len(jobs), "unit", "attempts", "progress_final", completed == len(jobs))
-				progressMu.Unlock()
+	for i := range results {
+		result := &results[i]
+		if dispatch.Err() != nil {
+			break
+		}
+		if result.Status != planner.StatusRename {
+			continue
+		}
+		group.Go(func() error {
+			if err := dispatch.Err(); err != nil {
+				return err
 			}
-		}()
+			key := itemKey(result.Item)
+			decision, err := s.ledger.Prepare(key, stateSerialNumber(result.ID, result.SerialNumber),
+				result.CurrentName, result.DesiredName, s.now(), s.renameRetryAfter, s.renameMaxAttempts)
+			if err != nil {
+				result.Error = err.Error()
+				return fmt.Errorf("prepare rename for %s/%s/%s: %w", result.Source, result.Namespace, result.ID, err)
+			}
+			result.Attempts, result.RetryAt = decision.Attempts, decision.RetryAt
+			switch decision.Disposition {
+			case state.DispositionFailed:
+				result.Action, result.Error = ActionFailed, decision.Failure
+			case state.DispositionPending:
+				result.Action = ActionPending
+			case state.DispositionSubmit:
+				// A failure preparing a different device stops dispatch only.
+				s.submitRename(ctx, result, devices[key], decision)
+			case state.DispositionObserved:
+				result.Action = ""
+			}
+			progress.Lock()
+			defer progress.Unlock()
+			completed++
+			s.logger.InfoContext(ctx, "Applying device names", "progress", true, "current", completed, "total", renames, "unit", "devices")
+			return nil
+		})
 	}
-	waitGroup.Wait()
-
-	var renameErrors []error
+	if err := group.Wait(); err != nil {
+		return results, err
+	}
+	var failures []error
 	for _, result := range results {
 		if result.Error != "" {
-			renameErrors = append(renameErrors, fmt.Errorf(
-				"rename %s/%s/%s: %s",
-				result.Source,
-				result.Namespace,
-				result.ID,
-				result.Error,
-			))
+			failures = append(failures, fmt.Errorf("rename %s/%s/%s: %s", result.Source, result.Namespace, result.ID, result.Error))
 		}
 	}
-	return results, errors.Join(renameErrors...)
+	return results, errors.Join(ctx.Err(), errors.Join(failures...))
 }
 
 func (s *Service) submitRename(
@@ -402,18 +354,15 @@ func (s *Service) submitRename(
 	s.logger.DebugContext(ctx, "Submitting rename", "source", result.Source, "id", result.ID)
 	err := source.Rename(ctx, device, result.DesiredName)
 	if err == nil {
+		result.Action, result.RetryAt = ActionSubmitted, time.Time{}
 		if stateErr := s.ledger.MarkSubmitted(key, stateSerial, result.DesiredName); stateErr != nil {
-			result.Action = ActionSubmitted
 			result.Error = fmt.Errorf("record submitted rename: %w", stateErr).Error()
-			return
 		}
-		result.Action = ActionSubmitted
-		result.RetryAt = time.Time{}
 		return
 	}
 	result.Error = err.Error()
 	result.Action = ActionPending
-	if isPermanentRenameError(source, err) {
+	if decision.RetryAt.IsZero() || isPermanentRenameError(source, err) {
 		if stateErr := s.ledger.MarkFailed(key, stateSerial, result.DesiredName, err.Error()); stateErr != nil {
 			result.Error = errors.Join(err, stateErr).Error()
 			return

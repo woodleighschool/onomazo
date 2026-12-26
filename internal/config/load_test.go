@@ -297,3 +297,30 @@ naming:
       separator: '-'
       preserve_existing: true
 `
+
+func TestConfigErrorsKeepSuppliedValuesPrivate(t *testing.T) {
+	const sensitive = "sensitive-fixture-value"
+	base := writeConfigFile(t, t.TempDir(), "base.yaml", validConfig)
+	environment := standardEnvironment()
+	environment["INPUT"] = sensitive
+	for _, fragment := range []string{"version: ${INPUT}", "reconcile:\n  poll_interval: ${INPUT}"} {
+		overlay := writeConfigFile(t, t.TempDir(), "overlay.yaml", fragment)
+		if _, err := load([]string{base, overlay}, environment); err == nil || strings.Contains(err.Error(), "sensiti") || !strings.Contains(err.Error(), "INPUT") {
+			t.Errorf("unsafe placeholder error: %v", err)
+		}
+	}
+	environment["ONOMAZO_RECONCILE_POLL_INTERVAL"] = sensitive
+	if _, err := load([]string{base}, environment); err == nil || strings.Contains(err.Error(), "sensiti") || !strings.Contains(err.Error(), "PollInterval") {
+		t.Errorf("unsafe override error: %v", err)
+	}
+}
+
+func TestLoadRejectsAmbiguousOverlay(t *testing.T) {
+	base := writeConfigFile(t, t.TempDir(), "base.yaml", validConfig)
+	for _, fragment := range []string{"log_level: info\nlog_level: debug", "log_level: info\n---\nlog_level: debug"} {
+		overlay := writeConfigFile(t, t.TempDir(), "overlay.yaml", fragment)
+		if _, err := load([]string{base, overlay}, standardEnvironment()); err == nil {
+			t.Errorf("accepted ambiguous overlay: %s", fragment)
+		}
+	}
+}

@@ -89,7 +89,7 @@ func (l *Ledger) Prepare(
 		if err := l.putLocked(key, intent); err != nil {
 			return Decision{}, err
 		}
-		return Decision{Disposition: DispositionSubmit, Attempts: 1, RetryAt: now.Add(retryAfter)}, nil
+		return submission(intent, retryAfter, maxAttempts), nil
 	}
 
 	switch existing.Status {
@@ -125,11 +125,15 @@ func (l *Ledger) Prepare(
 	if err := l.putLocked(key, existing); err != nil {
 		return Decision{}, err
 	}
-	return Decision{
-		Disposition: DispositionSubmit,
-		Attempts:    existing.Attempts,
-		RetryAt:     now.Add(retryAfter),
-	}, nil
+	return submission(existing, retryAfter, maxAttempts), nil
+}
+
+func submission(intent Intent, retryAfter time.Duration, maxAttempts int) Decision {
+	decision := Decision{Disposition: DispositionSubmit, Attempts: intent.Attempts}
+	if intent.Attempts < maxAttempts {
+		decision.RetryAt = intent.AttemptedAt.Add(retryAfter)
+	}
+	return decision
 }
 
 // MarkSubmitted records that the provider accepted the rename request.

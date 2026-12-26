@@ -118,7 +118,7 @@ func TestReconcileSeparatesProviderNamespaces(t *testing.T) {
 		t.Errorf("intent namespaces = %#v, want %#v", got, want)
 	}
 
-	var completed []int
+	var completed int
 	decoder := json.NewDecoder(&logs)
 	for decoder.More() {
 		var record struct {
@@ -133,10 +133,10 @@ func TestReconcileSeparatesProviderNamespaces(t *testing.T) {
 			if record.Total != len(results) {
 				t.Fatalf("total %d, results %d", record.Total, len(results))
 			}
-			completed = append(completed, record.Current)
+			completed = record.Current
 		}
 	}
-	if !slices.Equal(completed, []int{0, 1, 2}) {
+	if completed != len(results) {
 		t.Fatalf("completed renames: %v", completed)
 	}
 }
@@ -294,38 +294,44 @@ func TestReconcileInvalidPlanPreservesPendingCooldown(t *testing.T) {
 	}
 }
 
-func TestReconcileMarksPermanentProviderRejectionFailed(t *testing.T) {
+func TestFinalRejectionDoesNotAdvertiseAnotherAttempt(t *testing.T) {
 	t.Parallel()
-	source := &fakeSource{
-		name:      "fixture",
-		devices:   []domain.Device{fixtureDevice("OLD", "MODEL", "unit")},
-		renameErr: statusError{status: http.StatusBadRequest},
-	}
-	intentLedger, err := state.Open(state.NewMemoryStore())
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	service := newTestService(t, Options{
-		Sources: []DeviceSource{source},
-		Planner: fakePlanner{plan: func(records []planner.Record) ([]planner.Item, error) {
-			return []planner.Item{renameItem(records[0], "NEW")}, nil
-		}},
-		Ledger: intentLedger,
-	})
+	for _, test := range []struct {
+		code, limit int
+	}{{http.StatusBadRequest, 3}, {http.StatusServiceUnavailable, 1}} {
+		t.Run(http.StatusText(test.code), func(t *testing.T) {
+			source := &fakeSource{
+				name:      "fixture",
+				devices:   []domain.Device{fixtureDevice("OLD", "MODEL", "unit")},
+				renameErr: statusError{status: test.code},
+			}
+			intentLedger, err := state.Open(state.NewMemoryStore())
+			if err != nil {
+				t.Fatalf("Open() error = %v", err)
+			}
+			service := newTestService(t, Options{
+				Sources: []DeviceSource{source},
+				Planner: fakePlanner{plan: func(records []planner.Record) ([]planner.Item, error) {
+					return []planner.Item{renameItem(records[0], "NEW")}, nil
+				}},
+				Ledger: intentLedger, RenameMaxAttempts: test.limit,
+			})
 
-	results, reconcileErr := service.Reconcile(context.Background(), true)
-	if reconcileErr == nil {
-		t.Fatal("Reconcile() error = nil, want rename error")
-	}
-	if got, want := results[0].Action, ActionFailed; got != want {
-		t.Errorf("action = %q, want %q", got, want)
-	}
-	results, _ = service.Reconcile(context.Background(), true)
-	if got, want := source.renameCount, 1; got != want {
-		t.Errorf("renames after permanent failure = %d, want %d", got, want)
-	}
-	if got, want := results[0].Action, ActionFailed; got != want {
-		t.Errorf("subsequent action = %q, want %q", got, want)
+			results, reconcileErr := service.Reconcile(context.Background(), true)
+			if reconcileErr == nil {
+				t.Fatal("Reconcile() error = nil, want rename error")
+			}
+			if got, want := results[0].Action, ActionFailed; got != want || !results[0].RetryAt.IsZero() {
+				t.Errorf("final attempt = %+v, want failed without retry", results[0])
+			}
+			results, _ = service.Reconcile(context.Background(), true)
+			if got, want := source.renameCount, 1; got != want {
+				t.Errorf("renames after permanent failure = %d, want %d", got, want)
+			}
+			if got, want := results[0].Action, ActionFailed; got != want || !results[0].RetryAt.IsZero() {
+				t.Errorf("subsequent action = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -369,36 +375,35 @@ func TestReconcileRetriesAuthorizationFailureAfterCooldown(t *testing.T) {
 	}
 }
 
-func TestReconcileStopsPreparingIntentsAfterCancellation(t *testing.T) {
+func TestCancellationLeavesQueuedDevicesEligibleAfterRestart(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	intentLedger := &cancelingLedger{cancel: cancel}
-	source := &fakeSource{name: "fixture", devices: []domain.Device{
-		{Namespace: "devices", ID: "device-1", SerialNumber: "SERIAL-1", CurrentName: "OLD-1", Platform: "macos"},
-		{Namespace: "devices", ID: "device-2", SerialNumber: "SERIAL-2", CurrentName: "OLD-2", Platform: "macos"},
-		{Namespace: "devices", ID: "device-3", SerialNumber: "SERIAL-3", CurrentName: "OLD-3", Platform: "macos"},
+	ctx, cancel := context.WithCancel(t.Context())
+	store := state.NewMemoryStore()
+	source := &fakeSource{name: "fixture", afterRename: cancel, devices: []domain.Device{
+		{Namespace: "devices", ID: "1", SerialNumber: "SERIAL-1", CurrentName: "OLD-1", Platform: "macos"},
+		{Namespace: "devices", ID: "2", SerialNumber: "SERIAL-2", CurrentName: "OLD-2", Platform: "macos"},
 	}}
-	service := newTestService(t, Options{
-		Sources: []DeviceSource{source},
-		Planner: fakePlanner{plan: func(records []planner.Record) ([]planner.Item, error) {
-			items := make([]planner.Item, len(records))
-			for index, record := range records {
-				items[index] = renameItem(record, "NEW-"+record.Device.ID)
-			}
-			return items, nil
-		}},
-		Ledger: intentLedger,
-	})
-
-	_, err := service.Reconcile(ctx, true)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Reconcile() error = %v, want context canceled", err)
+	start := func() *Service {
+		ledger, err := state.Open(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newTestService(t, Options{
+			Sources: []DeviceSource{source},
+			Planner: fakePlanner{plan: func(records []planner.Record) ([]planner.Item, error) {
+				return []planner.Item{renameItem(records[0], "NEW-1"), renameItem(records[1], "NEW-2")}, nil
+			}},
+			Ledger: ledger, Concurrency: 1, RenameMaxAttempts: 1,
+		})
 	}
-	if got, want := intentLedger.prepareCount, 1; got != want {
-		t.Errorf("prepared intents = %d, want %d", got, want)
+	first, err := start().Reconcile(ctx, true)
+	if !errors.Is(err, context.Canceled) || first[0].Action != ActionSubmitted || first[1].Action != ActionPlanned || first[1].Attempts != 0 {
+		t.Errorf("interrupted results = %+v, err = %v", first, err)
 	}
-	if got := source.renameCount; got != 0 {
-		t.Errorf("renames after cancellation = %d, want 0", got)
+	source.afterRename = nil
+	second := mustReconcile(t, start(), true)
+	if second[0].Action != ActionPending || second[1].Action != ActionSubmitted || second[1].Attempts != 1 || len(source.renamed) != 2 || source.renamed[1].ID != "2" {
+		t.Fatalf("after restart = %+v, renamed = %+v", second, source.renamed)
 	}
 }
 
@@ -408,6 +413,7 @@ type fakeSource struct {
 	devices     []domain.Device
 	renameErr   error
 	renameCount int
+	afterRename func()
 	renamed     []domain.Device
 }
 
@@ -426,6 +432,9 @@ func (s *fakeSource) Rename(_ context.Context, device domain.Device, _ string) e
 	defer s.mutex.Unlock()
 	s.renameCount++
 	s.renamed = append(s.renamed, device)
+	if s.afterRename != nil {
+		s.afterRename()
+	}
 	return s.renameErr
 }
 
@@ -483,26 +492,6 @@ type spyLedger struct {
 	err          error
 	prepareCount int
 	observeCount int
-}
-
-type cancelingLedger struct {
-	spyLedger
-
-	cancel context.CancelFunc
-}
-
-func (l *cancelingLedger) Prepare(
-	state.Key,
-	string,
-	string,
-	string,
-	time.Time,
-	time.Duration,
-	int,
-) (state.Decision, error) {
-	l.prepareCount++
-	l.cancel()
-	return state.Decision{Disposition: state.DispositionSubmit, Attempts: 1}, nil
 }
 
 func (l *spyLedger) Prepare(

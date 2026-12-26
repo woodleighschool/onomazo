@@ -34,8 +34,8 @@ func TestRunLoopCancelsInFlightReconciliation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runLoop() did not stop after cancellation")
 	}
-	if strings.Contains(output.String(), "reconciliation failed") {
-		t.Errorf("shutdown logged a reconciliation failure: %s", output.String())
+	if !strings.Contains(output.String(), `"id":"sent"`) || strings.Contains(output.String(), "queued") || strings.Contains(output.String(), "reconciliation failed") {
+		t.Errorf("shutdown results: %s", output.String())
 	}
 }
 
@@ -90,7 +90,7 @@ type blockingReconciler struct {
 func (r blockingReconciler) Reconcile(ctx context.Context, _ bool) ([]app.Result, error) {
 	close(r.started)
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return []app.Result{{ID: "sent", Action: app.ActionSubmitted}, {ID: "queued", Action: app.ActionPlanned}}, ctx.Err()
 }
 
 type cancellingReconciler struct {

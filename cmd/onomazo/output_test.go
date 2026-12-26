@@ -15,42 +15,36 @@ import (
 )
 
 func TestHumanSelectionKeepsCompleteMachineResults(t *testing.T) {
-	for _, all := range []bool{false, true} {
-		results := outputFixture()
-		var human, machine bytes.Buffer
-		if err := writeReport(&human, false, all, false, results, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeReport(&machine, true, all, false, results, nil); err != nil {
-			t.Fatal(err)
-		}
-		var report reconciliationReport
-		decoder := json.NewDecoder(&machine)
-		if err := decoder.Decode(&report); err != nil {
-			t.Fatal(err)
-		}
-		var extra any
-		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-			t.Fatalf("trailing JSON: %v", err)
-		}
-		if report.Summary.Total != 6 || report.Summary.Statuses[planner.StatusUnchanged] != 1 {
-			t.Fatalf("whole-run summary = %#v", report.Summary)
-		}
-		if !strings.Contains(human.String(), "6 total, 1 rename, 1 unchanged, 1 excluded, 1 unmanaged, 1 invalid, 1 unresolved") {
-			t.Fatalf("human summary: %s", human.String())
-		}
-		for _, result := range results {
-			want := all || result.Status != planner.StatusUnchanged
-			if strings.Contains(human.String(), result.SerialNumber) != want {
-				t.Fatalf("all=%t: human selection for %s: %s", all, result.Status, human.String())
-			}
-			found := false
-			for _, selected := range report.Devices {
-				found = found || selected.SerialNumber == result.SerialNumber
-			}
-			if !found {
-				t.Fatalf("all=%t: JSON selection for %s = %t", all, result.Status, found)
-			}
+	results := outputFixture()
+	var human, verbose, machine bytes.Buffer
+	if err := writeReport(&verbose, reportOptions{verbose: true}, results, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReport(&human, reportOptions{}, results, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReport(&machine, reportOptions{json: true}, results, nil); err != nil {
+		t.Fatal(err)
+	}
+	var report reconciliationReport
+	decoder := json.NewDecoder(&machine)
+	if err := decoder.Decode(&report); err != nil {
+		t.Fatal(err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		t.Fatalf("trailing JSON: %v", err)
+	}
+	if report.Summary.Total != len(results) || len(report.Devices) != len(results) {
+		t.Fatalf("whole-run report = %#v", report)
+	}
+	if !strings.Contains(human.String(), "6 devices, 1 planned, 1 unchanged, 1 excluded, 1 unmanaged, 1 invalid, 1 unresolved") {
+		t.Fatalf("human summary: %s", human.String())
+	}
+	for i, result := range results {
+		want := result.Status == planner.StatusRename || result.Status == planner.StatusInvalid || result.Status == planner.StatusUnresolved
+		if !strings.Contains(verbose.String(), result.SerialNumber) || strings.Contains(human.String(), result.SerialNumber) != want || report.Devices[i].SerialNumber != result.SerialNumber {
+			t.Errorf("selection for %s: %s", result.Status, human.String())
 		}
 	}
 }
@@ -66,24 +60,27 @@ func TestApplyReportDistinguishesRequestOutcomes(t *testing.T) {
 		{ID: "unchanged-error", Status: planner.StatusUnchanged, Error: "observe failed"},
 	}
 	var output bytes.Buffer
-	if err := writeReport(&output, false, false, true, results, errors.New("rename errors")); err != nil {
+	if err := writeReport(&output, reportOptions{apply: true}, results, errors.New("rename errors")); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`➤ "OLD-1" → "NEW-1": submitted`, `➤ "OLD-2" → "NEW-2": pending`, `➤ "OLD-3" → "NEW-3": retry`,
-		"awaiting inventory confirmation", "Eligible after 2026-09-23T04:30:00Z on a subsequent apply/run cycle", "Attempts: 2",
+		`"OLD-1" → "NEW-1" (submitted)`, `"OLD-2" → "NEW-2" (pending confirmation)`, `"OLD-3" → "NEW-3" (awaiting retry from 2026-09-23T04:30:00Z)`,
 		"failed", "not submitted", "unchanged-error", "observe failed", "provider unavailable", "provider rejected request",
-		"Requests: 1 submitted, 2 pending, 1 failed, 1 not submitted", "Reconciliation incomplete",
+		"1 submitted, 1 pending confirmation, 1 awaiting retry, 1 failed, 1 not submitted", "Apply incomplete",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q: %s", want, output.String())
 		}
 	}
-	if strings.Contains(output.String(), "renamed") || strings.Count(output.String(), "provider unavailable") != 1 {
+	if strings.Contains(output.String(), "✓") || strings.Contains(output.String(), "Attempts:") || strings.Contains(output.String(), "renamed") || strings.Count(output.String(), "provider unavailable") != 1 {
 		t.Fatalf("misleading or duplicate outcome: %s", output.String())
 	}
 	output.Reset()
-	if err := writeReport(&output, true, false, true, results, errors.New("rename errors")); err != nil {
+	if err := writeReport(&output, reportOptions{verbose: true, apply: true}, results, nil); err != nil || !strings.Contains(output.String(), "Attempts: 2") {
+		t.Fatalf("verbose submission history = %q, err %v", output.String(), err)
+	}
+	output.Reset()
+	if err := writeReport(&output, reportOptions{json: true, apply: true}, results, errors.New("rename errors")); err != nil {
 		t.Fatal(err)
 	}
 	var report reconciliationReport
@@ -98,7 +95,7 @@ func TestApplyReportDistinguishesRequestOutcomes(t *testing.T) {
 func TestHumanReportEscapesControlsAndPreservesValues(t *testing.T) {
 	result := app.Result{Source: "source\x1b[31m", Namespace: "computers", ID: "device", CurrentName: "Café\nOLD", DesiredName: "NEW", User: "Zoë@example.invalid", Rule: "rule\tname", Status: planner.StatusRename, Action: app.ActionPlanned}
 	var output bytes.Buffer
-	if err := writeReport(&output, false, false, false, []app.Result{result}, nil); err != nil {
+	if err := writeReport(&output, reportOptions{verbose: true}, []app.Result{result}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range output.String() {
@@ -106,7 +103,7 @@ func TestHumanReportEscapesControlsAndPreservesValues(t *testing.T) {
 			t.Fatalf("control rune %U in %q", r, output.String())
 		}
 	}
-	for _, want := range []string{`"Café\nOLD" → "NEW"`, `Zoë@example.invalid`, `rule\tname`, `source\x1b[31m`, "planned", "not request eligibility"} {
+	for _, want := range []string{`"Café\nOLD" → "NEW"`, `Zoë@example.invalid`, `rule\tname`, `source\x1b[31m`, "planned"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q in %s", want, output.String())
 		}
@@ -116,20 +113,20 @@ func TestHumanReportEscapesControlsAndPreservesValues(t *testing.T) {
 func TestEmptyAndUnavailableResults(t *testing.T) {
 	for _, jsonOutput := range []bool{false, true} {
 		var output bytes.Buffer
-		if err := writeReport(&output, jsonOutput, false, false, nil, errors.New("inventory failed")); err != nil {
+		if err := writeReport(&output, reportOptions{json: jsonOutput}, nil, errors.New("inventory failed")); err != nil {
 			t.Fatal(err)
 		}
 		if output.Len() != 0 {
 			t.Fatalf("fabricated report: %s", output.String())
 		}
-		if err := writeReport(&output, jsonOutput, false, false, []app.Result{}, nil); err != nil {
+		if err := writeReport(&output, reportOptions{json: jsonOutput}, []app.Result{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		if jsonOutput {
 			if !strings.Contains(output.String(), `"devices":[]`) || !strings.Contains(output.String(), `"total":0`) {
 				t.Fatalf("empty inventory: %s", output.String())
 			}
-		} else if !strings.Contains(output.String(), "0 total") {
+		} else if !strings.Contains(output.String(), "0 devices") {
 			t.Fatalf("empty inventory: %s", output.String())
 		}
 	}

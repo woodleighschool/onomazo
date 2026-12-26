@@ -7,9 +7,7 @@ import (
 	"strings"
 
 	abstractions "github.com/microsoft/kiota-abstractions-go"
-	graphcore "github.com/microsoftgraph/msgraph-sdk-go-core"
 	devicemanagement "github.com/microsoftgraph/msgraph-sdk-go/devicemanagement"
-	graphmodels "github.com/microsoftgraph/msgraph-sdk-go/models"
 	odataerrors "github.com/microsoftgraph/msgraph-sdk-go/models/odataerrors"
 
 	"github.com/woodleighschool/onomazo/internal/domain"
@@ -49,48 +47,57 @@ func (c *Client) ListIntuneDevices(ctx context.Context, source string) ([]domain
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("list Intune devices: %w", err)
+		return nil, fmt.Errorf("list Intune devices: %w", requestError{err})
 	}
 	if page == nil {
 		return nil, fmt.Errorf("list Intune devices: Graph returned no response")
 	}
-	iterator, err := graphcore.NewPageIterator[graphmodels.ManagedDeviceable](
-		page,
-		c.graph.GetAdapter(),
-		graphmodels.CreateManagedDeviceCollectionResponseFromDiscriminatorValue,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("page Intune devices: %w", err)
-	}
-
 	var devices []domain.Device
-	err = iterator.Iterate(ctx, func(device graphmodels.ManagedDeviceable) bool {
-		userID := dereference(device.GetUserId())
-		if userID == "" {
-			userID = dereference(device.GetUserPrincipalName())
+	seenLinks := make(map[string]struct{})
+	for {
+		pageDevices := page.GetValue()
+		if pageDevices == nil {
+			return nil, fmt.Errorf("list Intune devices: Graph response is missing value")
 		}
-		converted := domain.Device{
-			Source:       source,
-			Namespace:    managedDeviceNamespace,
-			ID:           dereference(device.GetId()),
-			CurrentName:  dereference(device.GetDeviceName()),
-			SerialNumber: dereference(device.GetSerialNumber()),
-			Platform:     normalizePlatform(dereference(device.GetOperatingSystem())),
-			UserID:       userID,
-			Model:        dereference(device.GetModel()),
-			OSVersion:    dereference(device.GetOsVersion()),
+		for _, device := range pageDevices {
+			userID := dereference(device.GetUserId())
+			if userID == "" {
+				userID = dereference(device.GetUserPrincipalName())
+			}
+			converted := domain.Device{
+				Source:       source,
+				Namespace:    managedDeviceNamespace,
+				ID:           dereference(device.GetId()),
+				CurrentName:  dereference(device.GetDeviceName()),
+				SerialNumber: dereference(device.GetSerialNumber()),
+				Platform:     normalizePlatform(dereference(device.GetOperatingSystem())),
+				UserID:       userID,
+				Model:        dereference(device.GetModel()),
+				OSVersion:    dereference(device.GetOsVersion()),
+			}
+			if enrolledAt := device.GetEnrolledDateTime(); enrolledAt != nil {
+				converted.EnrolledAt = enrolledAt.UTC()
+			}
+			if lastSeenAt := device.GetLastSyncDateTime(); lastSeenAt != nil {
+				converted.LastSeenAt = lastSeenAt.UTC()
+			}
+			devices = append(devices, converted)
 		}
-		if enrolledAt := device.GetEnrolledDateTime(); enrolledAt != nil {
-			converted.EnrolledAt = enrolledAt.UTC()
+		nextLink := page.GetOdataNextLink()
+		if nextLink == nil || *nextLink == "" {
+			break
 		}
-		if lastSeenAt := device.GetLastSyncDateTime(); lastSeenAt != nil {
-			converted.LastSeenAt = lastSeenAt.UTC()
+		if _, duplicate := seenLinks[*nextLink]; duplicate {
+			return nil, fmt.Errorf("page Intune devices: Graph repeated next link")
 		}
-		devices = append(devices, converted)
-		return true
-	})
-	if err != nil {
-		return nil, fmt.Errorf("page Intune devices: %w", err)
+		seenLinks[*nextLink] = struct{}{}
+		page, err = devicemanagement.NewManagedDevicesRequestBuilder(*nextLink, c.graph.GetAdapter()).Get(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("page Intune devices: %w", requestError{err})
+		}
+		if page == nil {
+			return nil, fmt.Errorf("page Intune devices: Graph returned no response")
+		}
 	}
 	return devices, nil
 }
@@ -114,7 +121,7 @@ func (c *Client) RenameIntuneDevice(ctx context.Context, deviceID, desiredName s
 	)
 	request.SetStreamContentAndContentType(payload, "application/json")
 	if err := c.graph.GetAdapter().SendNoContent(ctx, request, graphErrorMapping()); err != nil {
-		return fmt.Errorf("rename Intune device: %w", err)
+		return fmt.Errorf("rename Intune device: %w", requestError{err})
 	}
 	return nil
 }

@@ -34,6 +34,10 @@ func (s textStyle) paint(text string, attributes ...color.Attribute) string {
 	return style.Sprint(text)
 }
 
-func (s textStyle) heading(text string) string {
-	return s.paint("➤ "+text, color.Bold, color.FgHiMagenta)
+func (s textStyle) title(subject string) string {
+	return s.paint(subject+":", color.Bold)
+}
+
+func (s textStyle) result(mark string, attribute color.Attribute, subject string) string {
+	return s.paint(mark, attribute) + " " + s.title(subject)
 }

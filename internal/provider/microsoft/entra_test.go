@@ -141,3 +141,25 @@ func TestResolveUsersTreatsMissingInventoryIdentityAsAbsent(t *testing.T) {
 		t.Error("existing identity is absent")
 	}
 }
+
+func TestResolveUsersRejectsIncompleteMemberships(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		body   map[string]any
+	}{
+		{http.StatusNotFound, map[string]any{"error": map[string]string{"code": "Request_ResourceNotFound", "message": "private message"}}},
+		{http.StatusOK, map[string]any{}},
+		{http.StatusOK, map[string]any{"value": []string{"other"}}},
+	} {
+		client := newTestClient(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				return jsonResponse(200, map[string]any{"id": "user"}), nil
+			}
+			return jsonResponse(test.status, test.body), nil
+		}))
+		users, err := client.ResolveUsers(t.Context(), []string{"user"}, map[string][]string{"staff": {"staff-id"}}, 1)
+		if err == nil || users != nil || strings.Contains(err.Error(), "private message") {
+			t.Errorf("status %d returned users %v, error %v", test.status, users, err)
+		}
+	}
+}

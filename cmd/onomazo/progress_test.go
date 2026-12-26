@@ -13,8 +13,7 @@ import (
 )
 
 func TestProgressShowsOnlyUnfinishedOperations(t *testing.T) {
-	var out bytes.Buffer
-	p := newTerminalProgress(&out)
+	var p progressState
 	p.update(activity{label: "Reading inventory", stage: true})
 	p.update(activity{label: "Resolving identities", stage: true})
 	if got := p.view(time.Now(), 80, 20); got != "" {
@@ -29,10 +28,6 @@ func TestProgressShowsOnlyUnfinishedOperations(t *testing.T) {
 	p.update(activity{label: "Resolving identities", status: true})
 	if got := p.view(time.Now().Add(time.Second), 80, 20); got != "" {
 		t.Fatal(got)
-	}
-	p.stop()
-	if out.Len() != 0 {
-		t.Fatalf("completed activity became output: %s", out.String())
 	}
 }
 
@@ -87,7 +82,7 @@ func TestProgressRequiresHumanTerminalOutput(t *testing.T) {
 
 func TestConcurrentStagesKeepWarnings(t *testing.T) {
 	var output bytes.Buffer
-	command := &commandOutput{out: &output, interactive: true}
+	command := &commandOutput{out: &output, activityEnabled: true}
 	logger := slog.New(&activityHandler{Handler: slog.NewJSONHandler(&output, nil), output: command})
 	var workers sync.WaitGroup
 	for range 4 {
@@ -107,28 +102,21 @@ func TestConcurrentStagesKeepWarnings(t *testing.T) {
 }
 
 func TestPlainProgressIsSparseAndEndsWithWork(t *testing.T) {
-	var out bytes.Buffer
-	p := newTerminalProgress(&out)
-	p.plain = true
+	var p progressState
 	p.update(activity{label: "Reading inventory", stage: true})
 	now := time.Now()
-	p.draw(now)
-	if out.Len() != 0 {
+	if p.plain(now) != "" {
 		t.Fatal("fast work printed")
 	}
-	p.draw(now.Add(3 * time.Second))
-	first := out.String()
+	first := p.plain(now.Add(3 * time.Second))
 	if !strings.Contains(first, "Reading inventory") || strings.Contains(first, "\x1b") {
 		t.Fatalf("milestone: %q", first)
 	}
-	p.draw(now.Add(4 * time.Second))
-	if out.String() != first {
+	if p.plain(now.Add(4*time.Second)) != "" {
 		t.Fatal("duplicate milestone")
 	}
 	p.update(activity{label: "Reading inventory", status: true})
-	p.draw(now.Add(time.Minute))
-	p.stop()
-	if out.String() != first {
+	if p.plain(now.Add(time.Minute)) != "" {
 		t.Fatal("completed work printed")
 	}
 }

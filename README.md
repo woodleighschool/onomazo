@@ -29,17 +29,20 @@ touch .env
 
 Fill `.env` with values for the `${...}` names in `config.yaml`. The container commands below read this file; export the same values in your shell when using a downloaded binary.
 
-| Command              | Behaviour                                    |
-| -------------------- | -------------------------------------------- |
-| `onomazo validate`   | Validate configuration and exit              |
-| `onomazo plan`       | Print a read-only naming plan                |
-| `onomazo plan --all` | Include unchanged devices in the plan        |
-| `onomazo apply`      | Apply one reconciliation cycle and exit      |
-| `onomazo run`        | Apply immediately, then continue on interval |
+| Command            | Behaviour                                    |
+| ------------------ | -------------------------------------------- |
+| `onomazo validate` | Validate configuration and exit              |
+| `onomazo plan`     | Print a read-only naming plan                |
+| `onomazo apply`    | Apply one reconciliation cycle and exit      |
+| `onomazo run`      | Apply immediately, then continue on interval |
 
 If `config.yaml` is in the current directory, `--config` may be omitted. Multiple `--config` flags apply overlays in order.
 
-Plans and apply reports show current and desired names, the matching policy, and request outcomes. Unchanged devices are omitted by default; excluded, unmanaged, invalid, unresolved, and failed devices remain visible. `--all` includes unchanged devices in human output. `--json` includes the complete inventory and its summary counts in one final report.
+A naming plan shows each proposed name change and each invalid or unresolved
+device. The totals include unchanged, excluded and unmanaged devices. Use
+`-v` or `--verbose` on `plan` or `apply` to see all devices, naming rules,
+users and attempts. `--json` includes the full inventory and each outcome.
+`validate --json` reports the validation result.
 
 ### Run once
 
@@ -72,23 +75,15 @@ docker run --rm \
   ghcr.io/woodleighschool/onomazo:rolling
 ```
 
-Reports go to stdout. A suitable stderr terminal shows delayed active operations,
-with counts and bars for known totals. Completed activity disappears before the
-report. JSON, CI and dumb terminals suppress progress; `--no-progress` disables
-it explicitly. `NO_COLOR` controls colour. Warnings and command errors go to stderr.
-Reports keep useful partial results when applying fails; failures before a plan
-exists leave stdout empty.
-`schema` writes native JSON Schema, and `version` and `validate` print their
-ordinary text results.
+Reports go to stdout. Slow operations show live progress on a terminal and
+occasional milestones on plain stderr. `--no-progress` and `--json` suppress
+progress. `NO_COLOR` disables colour. Warnings and command errors go to stderr.
 
-Human reports use `➤` headings and `current → desired` name transitions. A `✓` marks an accepted request; `–` marks one that is waiting. Statuses follow a colon, with identity and policy details on indented `label: value` lines. Warnings use `!` and errors use `✗`.
-
-`plan` describes naming-policy differences. It does not predict whether an
-existing intention permits another submission. `apply` distinguishes submitted,
-pending, retry-eligible, failed, and unsubmitted requests. An accepted request
-awaits confirmation in a later inventory snapshot; it is not reported as a
-completed device rename. Retry times indicate eligibility on a subsequent
-`apply` or `run` cycle, not a background retry after `apply` exits.
+`apply` reports submitted renames, requests awaiting inventory confirmation,
+retry eligibility and failures. A submitted request needs a later inventory
+snapshot to confirm the new name. Retry times are the earliest a subsequent
+`apply` or `run` cycle can try again. Partial reports retain the results of
+completed requests.
 
 `run` writes JSON diagnostic records to stderr and no report to stdout. Startup,
 shutdown, and submissions use `info`; routine stages and unchanged cycles use

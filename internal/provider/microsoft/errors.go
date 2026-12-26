@@ -1,14 +1,42 @@
 package microsoft
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
 
-	abstractions "github.com/microsoft/kiota-abstractions-go"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 )
+
+// SDK messages can contain response bodies or continuation URLs. Keep the
+// cause for cancellation and retry decisions, and only print the status.
+type requestError struct{ cause error }
+
+func (e requestError) Unwrap() error { return e.cause }
+
+func (e requestError) Error() string {
+	switch {
+	case errors.Is(e.cause, context.Canceled):
+		return context.Canceled.Error()
+	case errors.Is(e.cause, context.DeadlineExceeded):
+		return context.DeadlineExceeded.Error()
+	}
+	if auth, ok := errors.AsType[*azidentity.AuthenticationFailedError](e.cause); ok {
+		if auth.RawResponse == nil {
+			return "Entra authentication failed"
+		}
+		return fmt.Sprintf("Entra authentication failed (HTTP %d)", auth.RawResponse.StatusCode)
+	}
+	if status, ok := StatusCode(e.cause); ok {
+		return fmt.Sprintf("HTTP %d %s", status, http.StatusText(status))
+	}
+	return "Graph request failed"
+}
 
 // StatusCode extracts an HTTP status from a Graph SDK API error.
 func StatusCode(err error) (int, bool) {
-	var apiError abstractions.ApiErrorable
+	var apiError interface{ GetStatusCode() int }
 	if !errors.As(err, &apiError) {
 		return 0, false
 	}
