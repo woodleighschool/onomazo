@@ -133,7 +133,9 @@ ONOMAZO_STATE_PATH=/var/lib/onomazo/state.json
 
 ## 🔄 Reconciliation
 
-Each cycle refreshes device and primary-user data, enriches only what the policy needs, calculates the complete plan, then applies eligible renames. A changed desired name supersedes an older intention; identical requests wait for their configured retry window.
+Each cycle plans against the complete inventory before submitting renames. A changed desired name supersedes an earlier request. After an interrupted submission, Onomazo waits for the retry window and checks the name again before reusing the attempt.
+
+For file state, stop the service and run `onomazo retry jamf/computers/42` with the device ID from the failure report. This clears only that failed rename. The next `apply` or `run` evaluates the current policy and inventory.
 
 Intune uses Microsoft Graph for inventory and rename requests. Jamf uses OAuth client credentials and its current computer and mobile-device APIs. Required permissions depend on which providers and enrichment fields are enabled.
 

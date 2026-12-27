@@ -375,6 +375,62 @@ func TestReconcileRetriesAuthorizationFailureAfterCooldown(t *testing.T) {
 	}
 }
 
+func TestInterruptedFinalRenameWaitsForInventoryBeforeRetry(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"OLD", "NEW"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			now := time.Date(2026, 7, 31, 0, 0, 0, 0, time.UTC)
+			store, err := state.NewFileStore(t.TempDir() + "/state.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := &fakeSource{
+				name: "fixture", devices: []domain.Device{fixtureDevice("OLD", "MODEL", "unit")},
+				afterRename: cancel, renameErr: errors.Join(errors.New("submit rename"), context.Canceled),
+			}
+			start := func() *Service {
+				t.Helper()
+				ledger, err := state.Open(store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return newTestService(t, Options{
+					Sources: []DeviceSource{source},
+					Planner: fakePlanner{plan: func(records []planner.Record) ([]planner.Item, error) {
+						if records[0].Device.CurrentName == "NEW" {
+							return []planner.Item{unchangedItem(records[0], "NEW")}, nil
+						}
+						return []planner.Item{renameItem(records[0], "NEW")}, nil
+					}},
+					Ledger: ledger, RenameMaxAttempts: 1, RenameRetryAfter: time.Hour,
+					Now: func() time.Time { return now },
+				})
+			}
+			results, err := start().Reconcile(ctx, true)
+			if !errors.Is(err, context.Canceled) || results[0].Action != ActionPending || !results[0].RetryAt.Equal(now.Add(time.Hour)) {
+				t.Fatalf("interrupted submission = %+v, err %v", results, err)
+			}
+			source.afterRename, source.renameErr = nil, nil
+			now = now.Add(30 * time.Minute)
+			if got := mustReconcile(t, start(), true); got[0].Action != ActionPending || source.renameCount != 1 {
+				t.Fatalf("resubmitted during cooldown: %+v", got)
+			}
+			source.devices[0].CurrentName = name
+			now = now.Add(30 * time.Minute)
+			got := mustReconcile(t, start(), true)
+			if name == "NEW" {
+				if intents, err := store.Load(); err != nil || len(intents) != 0 || source.renameCount != 1 {
+					t.Fatalf("confirmed rename: calls=%d intents=%+v, err %v", source.renameCount, intents, err)
+				}
+			} else if got[0].Action != ActionSubmitted || got[0].Attempts != 1 || source.renameCount != 2 {
+				t.Fatalf("retry after restart: %+v, calls=%d", got, source.renameCount)
+			}
+		})
+	}
+}
+
 func TestCancellationLeavesQueuedDevicesEligibleAfterRestart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())

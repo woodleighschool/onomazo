@@ -84,24 +84,29 @@ func (l *Ledger) Prepare(
 			DesiredName:  desiredName,
 			AttemptedAt:  now,
 			Attempts:     1,
-			Status:       IntentRetrying,
+			Status:       IntentSubmitting,
 		}
 		if err := l.putLocked(key, intent); err != nil {
 			return Decision{}, err
 		}
-		return submission(intent, retryAfter, maxAttempts), nil
+		return submission(intent, retryAfter), nil
 	}
 
 	switch existing.Status {
 	case IntentSubmitted:
 		return Decision{Disposition: DispositionPending, Attempts: existing.Attempts}, nil
-	case IntentRetrying:
+	case IntentRetrying, IntentSubmitting:
 	case IntentFailed:
 		return Decision{Disposition: DispositionFailed, Attempts: existing.Attempts, Failure: existing.Failure}, nil
 	}
 	retryAt := existing.AttemptedAt.Add(retryAfter)
 	if now.Before(retryAt) {
 		return Decision{Disposition: DispositionPending, Attempts: existing.Attempts, RetryAt: retryAt}, nil
+	}
+	// An interrupted dispatch has no provider outcome. Reuse its slot only
+	// after the cooldown and another inventory with the old name.
+	if existing.Status == IntentSubmitting {
+		existing.Attempts--
 	}
 	if existing.Attempts >= maxAttempts {
 		existing.Status = IntentFailed
@@ -120,20 +125,20 @@ func (l *Ledger) Prepare(
 
 	existing.AttemptedAt = now
 	existing.Attempts++
-	existing.Status = IntentRetrying
+	existing.Status = IntentSubmitting
 	existing.Failure = ""
 	if err := l.putLocked(key, existing); err != nil {
 		return Decision{}, err
 	}
-	return submission(existing, retryAfter, maxAttempts), nil
+	return submission(existing, retryAfter), nil
 }
 
-func submission(intent Intent, retryAfter time.Duration, maxAttempts int) Decision {
-	decision := Decision{Disposition: DispositionSubmit, Attempts: intent.Attempts}
-	if intent.Attempts < maxAttempts {
-		decision.RetryAt = intent.AttemptedAt.Add(retryAfter)
+func submission(intent Intent, retryAfter time.Duration) Decision {
+	return Decision{
+		Disposition: DispositionSubmit,
+		Attempts:    intent.Attempts,
+		RetryAt:     intent.AttemptedAt.Add(retryAfter),
 	}
-	return decision
 }
 
 // MarkSubmitted records that the provider accepted the rename request.
@@ -192,12 +197,16 @@ func (l *Ledger) Observe(key Key, serialNumber, currentName string) (bool, error
 	return false, nil
 }
 
-// Cancel removes an obsolete intent when policy no longer wants to rename a device.
-func (l *Ledger) Cancel(key Key) error {
+// ResetFailed lets the next inventory reconsider a rejected rename.
+func (l *Ledger) ResetFailed(key Key) error {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
-	if _, found := l.intents[key]; !found {
-		return nil
+	intent, found := l.intents[key]
+	if !found {
+		return fmt.Errorf("no recorded rename")
+	}
+	if intent.Status != IntentFailed {
+		return fmt.Errorf("rename is %s, only failed renames can be reset", intent.Status)
 	}
 	return l.deleteLocked(key)
 }
@@ -261,7 +270,7 @@ func validateIntent(intent Intent) error {
 		return fmt.Errorf("attempted_at and a positive attempts count are required")
 	}
 	switch intent.Status {
-	case IntentFailed, IntentRetrying, IntentSubmitted:
+	case IntentFailed, IntentRetrying, IntentSubmitting, IntentSubmitted:
 		return nil
 	default:
 		return fmt.Errorf("status %q is not supported", intent.Status)

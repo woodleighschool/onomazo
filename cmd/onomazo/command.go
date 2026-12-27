@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 
 	"github.com/woodleighschool/onomazo/internal/app"
 	"github.com/woodleighschool/onomazo/internal/config"
+	"github.com/woodleighschool/onomazo/internal/state"
 )
 
 type cli struct {
@@ -47,6 +49,7 @@ func newRootCommand() (*cobra.Command, *commandOutput) {
 		c.validateCommand(),
 		c.reconciliationCommand(false),
 		c.reconciliationCommand(true),
+		c.retryCommand(),
 		c.runCommand(),
 		newSchemaCommand(),
 		newVersionCommand(),
@@ -125,6 +128,49 @@ func (c *cli) reconciliationCommand(apply bool) *cobra.Command {
 	}
 	command.Flags().BoolVarP(&options.verbose, "verbose", "v", false, "Show all devices, rules, users and submission attempts")
 	command.Flags().BoolVar(&options.json, "json", false, "Write the final report as JSON")
+	return command
+}
+
+func (c *cli) retryCommand() *cobra.Command {
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use:   "retry SOURCE/NAMESPACE/ID",
+		Short: "Allow a failed rename to retry on the next apply or run",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			device := args[0]
+			parts := strings.Split(device, "/")
+			if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+				return errors.New("use the source/namespace/id from the failed rename")
+			}
+			cfg, err := c.loadConfig(cmd)
+			if err != nil {
+				return err
+			}
+			if cfg.State.Type != "file" {
+				return errors.New("retry requires file state")
+			}
+			store, err := state.NewLockedFileStore(cfg.State.Path)
+			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, store.Close()) }()
+			ledger, err := state.Open(store)
+			if err != nil {
+				return err
+			}
+			if err := ledger.ResetFailed(state.Key{Source: parts[0], Namespace: parts[1], DeviceID: parts[2]}); err != nil {
+				return fmt.Errorf("%s: %w", humanText(device), err)
+			}
+			out := cmd.OutOrStdout()
+			if jsonOutput {
+				return json.NewEncoder(out).Encode(map[string]string{"device": device, "status": "eligible"})
+			}
+			_, err = fmt.Fprintln(out, newTextStyle(out).result("✓", color.FgHiGreen, humanText(device)), "eligible on the next cycle")
+			return err
+		},
+	}
+	command.Flags().BoolVar(&jsonOutput, "json", false, "Write the retry result as JSON")
 	return command
 }
 

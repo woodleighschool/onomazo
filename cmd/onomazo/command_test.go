@@ -14,8 +14,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/woodleighschool/onomazo/internal/app"
+	"github.com/woodleighschool/onomazo/internal/state"
 )
 
 func TestDefaultConfigPathsUsesConfigInCurrentDirectory(t *testing.T) {
@@ -187,6 +189,58 @@ naming:
 	err = output.finish(executed, err)
 	if err == nil || stdout.Len() != 0 || strings.Count(stderr.String(), "✗") != 1 {
 		t.Fatalf("inventory failure: error=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+}
+
+func TestRetryOnlyClearsTheSelectedFailedRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	cfg := writeCommandConfig(t, dir, "config.yaml", commandConfig+fmt.Sprintf("state:\n  type: file\n  path: %q\n", path))
+	store, err := state.NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var intents []state.Intent
+	for i, status := range []state.IntentStatus{state.IntentFailed, state.IntentFailed, state.IntentSubmitted, state.IntentSubmitting, state.IntentRetrying} {
+		intents = append(intents, state.Intent{
+			Source: "intune", Namespace: "managed_devices", DeviceID: fmt.Sprint(i),
+			SerialNumber: fmt.Sprint("serial-", i), DesiredName: "NEW", AttemptedAt: time.Now().UTC(), Attempts: 1, Status: status,
+		})
+	}
+	if err := store.Save(intents); err != nil {
+		t.Fatal(err)
+	}
+	retry := func(id string) (string, error) {
+		command, _ := newRootCommand()
+		var stdout bytes.Buffer
+		command.SetOut(&stdout)
+		command.SetArgs([]string{"retry", "intune/managed_devices/" + id, "--config", cfg, "--json"})
+		err := command.Execute()
+		return stdout.String(), err
+	}
+
+	locked, err := state.NewLockedFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := retry("0"); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Errorf("retry while running: %v", err)
+	}
+	if err := locked.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := retry("0")
+	var result struct{ Device string }
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.Device != "intune/managed_devices/0" {
+		t.Fatalf("retry: %q, %v", out, err)
+	}
+	for _, id := range []string{"0", "2", "3", "4"} {
+		if out, err := retry(id); err == nil || out != "" {
+			t.Errorf("retry %s: %q, %v", id, out, err)
+		}
+	}
+	if remaining, err := store.Load(); err != nil || !slices.Equal(remaining, intents[1:]) {
+		t.Fatalf("unrelated state changed: %+v, %v", remaining, err)
 	}
 }
 

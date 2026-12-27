@@ -13,9 +13,10 @@ type Key struct {
 type IntentStatus string
 
 const (
-	IntentFailed    IntentStatus = "failed"
-	IntentRetrying  IntentStatus = "retrying"
-	IntentSubmitted IntentStatus = "submitted"
+	IntentFailed     IntentStatus = "failed"
+	IntentRetrying   IntentStatus = "retrying"
+	IntentSubmitting IntentStatus = "submitting"
+	IntentSubmitted  IntentStatus = "submitted"
 )
 
 // Intent records an outstanding rename request and its submission state.

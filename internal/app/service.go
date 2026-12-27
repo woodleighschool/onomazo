@@ -362,7 +362,10 @@ func (s *Service) submitRename(
 	}
 	result.Error = err.Error()
 	result.Action = ActionPending
-	if decision.RetryAt.IsZero() || isPermanentRenameError(source, err) {
+	if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+		return
+	}
+	if decision.Attempts >= s.renameMaxAttempts || isPermanentRenameError(source, err) {
 		if stateErr := s.ledger.MarkFailed(key, stateSerial, result.DesiredName, err.Error()); stateErr != nil {
 			result.Error = errors.Join(err, stateErr).Error()
 			return
@@ -374,7 +377,6 @@ func (s *Service) submitRename(
 	if stateErr := s.ledger.MarkRetrying(key, stateSerial, result.DesiredName, err.Error()); stateErr != nil {
 		result.Error = errors.Join(err, stateErr).Error()
 	}
-	result.RetryAt = decision.RetryAt
 }
 
 func stateSerialNumber(deviceID, serialNumber string) string {
