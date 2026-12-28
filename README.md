@@ -8,26 +8,11 @@
 
 > **ὀνομάζω** (_onomázō_) — “to name”
 
-Reconciles device names across Microsoft Intune and Jamf Pro from one YAML policy. It can run once from the command line or continuously as a service.
-
-Planning uses a complete inventory snapshot and resolves collisions deterministically. Rename intentions are recorded so a slow MDM does not receive the same command every poll.
-
-> [!WARNING]
-> This project may be unstable or have bugs, use with caution.
-> Also expect breaking changes between releases for now.
+Onomazo applies a shared YAML naming policy to devices in Microsoft Intune and Jamf Pro.
 
 ## 🚀 Usage
 
-Download CLI archives for macOS, Linux, or Windows from the [latest release](https://github.com/woodleighschool/onomazo/releases/latest), or use the container `ghcr.io/woodleighschool/onomazo:rolling`.
-
-Start with the example policy and an environment file for its `${...}` values:
-
-```bash
-cp config.example.yaml config.yaml
-touch .env
-```
-
-Fill `.env` with values for the `${...}` names in `config.yaml`. The container commands below read this file; export the same values in your shell when using a downloaded binary.
+Download the [CLI](https://github.com/woodleighschool/onomazo/releases/latest) for macOS, Linux or Windows. Start with [the example policy](https://github.com/woodleighschool/onomazo/blob/main/config.example.yaml) and export the environment variables it references.
 
 | Command            | Behaviour                                    |
 | ------------------ | -------------------------------------------- |
@@ -36,60 +21,28 @@ Fill `.env` with values for the `${...}` names in `config.yaml`. The container c
 | `onomazo apply`    | Apply one reconciliation cycle and exit      |
 | `onomazo run`      | Apply immediately, then continue on interval |
 
-If `config.yaml` is in the current directory, `--config` may be omitted. Multiple `--config` flags apply overlays in order.
+By default, Onomazo reads `config.yaml` in the current directory. Repeat `--config` to apply overlays in order.
 
-A naming plan shows each proposed name change and each invalid or unresolved
-device. The totals include unchanged, excluded and unmanaged devices. Use
-`-v` or `--verbose` on `plan` or `apply` to see all devices, naming rules,
-users and attempts. `--json` includes the full inventory and each outcome.
-`validate --json` reports the validation result.
+### Previewing Device Names
 
-### Run once
-
-```bash
-onomazo apply
-```
-
-With the container:
+For the container, put the variables in `.env` and mount the policy read-only.
 
 ```bash
 docker run --rm \
   --env-file .env \
   --volume "$PWD/config.yaml:/config.yaml:ro" \
-  ghcr.io/woodleighschool/onomazo:rolling \
-  apply
+  ghcr.io/woodleighschool/onomazo:rolling plan
 ```
 
-### Run continuously
+Check proposed renames and unresolved devices. Use `--verbose` to see the rule, user and previous attempts for each device. Replace `plan` with `apply` to submit the changes from a fresh inventory. Omitting the command starts `run` and submits renames immediately.
 
-```bash
-onomazo run
-```
+### Reports
 
-The container runs continuously by default:
+`plan` and `apply` include every device in their totals. Use `--json` for the full inventory and outcomes. `validate --json` reports the validation result. Progress and warnings go to stderr. `--json` and `--no-progress` suppress progress. `NO_COLOR` disables colour.
 
-```bash
-docker run --rm \
-  --env-file .env \
-  --volume "$PWD/config.yaml:/config.yaml:ro" \
-  ghcr.io/woodleighschool/onomazo:rolling
-```
+A submitted rename is pending until a later inventory confirms it. The retry time is the earliest another cycle can resend the request. If `apply` fails, the report includes completed requests and the command exits nonzero.
 
-Reports go to stdout. Slow operations show live progress on a terminal and
-occasional milestones on plain stderr. `--no-progress` and `--json` suppress
-progress. `NO_COLOR` disables colour. Warnings and command errors go to stderr.
-
-`apply` reports submitted renames, requests awaiting inventory confirmation,
-retry eligibility and failures. A submitted request needs a later inventory
-snapshot to confirm the new name. Retry times are the earliest a subsequent
-`apply` or `run` cycle can try again. Partial reports retain the results of
-completed requests.
-
-`run` writes JSON diagnostic records to stderr and no report to stdout. Startup,
-shutdown, and submissions use `info`; routine stages and unchanged cycles use
-`debug`. Configure its level through YAML or `ONOMAZO_LOG_LEVEL`, or override it
-with `run --log-level debug|info|warn|error`. Cycles continue after failures;
-`apply` exits unsuccessfully when its cycle fails.
+`run` logs JSON to stderr and continues after a failed cycle. Use `run --log-level debug` to include unchanged cycles.
 
 ## ⚙️ Configuration
 
@@ -124,7 +77,7 @@ Runtime settings resolve from `ONOMAZO_*` environment variables, then the corres
 
 Naming expressions receive typed `device`, `user`, and `vars` values plus `slug(string)`. Overrides run first, followed by naming rules in file order.
 
-File state survives restarts and is written atomically:
+By default, restarting the process clears pending rename attempts. For retries to survive a restart, use file state and mount its parent directory on persistent storage. Only 1 process can write to the file.
 
 ```bash
 ONOMAZO_STATE_TYPE=file
@@ -133,7 +86,7 @@ ONOMAZO_STATE_PATH=/var/lib/onomazo/state.json
 
 ## 🔄 Reconciliation
 
-Each cycle plans against the complete inventory before submitting renames. A changed desired name supersedes an earlier request. After an interrupted submission, Onomazo waits for the retry window and checks the name again before reusing the attempt.
+Onomazo checks the full inventory for name collisions before submitting renames. If a source fails, it skips the cycle. A changed desired name supersedes an earlier request. After an interrupted submission, Onomazo waits for the retry window and checks the name again before reusing the attempt.
 
 For file state, stop the service and run `onomazo retry jamf/computers/42` with the device ID from the failure report. This clears only that failed rename. The next `apply` or `run` evaluates the current policy and inventory.
 
@@ -141,16 +94,4 @@ Intune uses Microsoft Graph for inventory and rename requests. Jamf uses OAuth c
 
 ## 🧑‍💻 Development
 
-```bash
-mise run build
-mise run generate
-mise run test
-mise run lint
-mise run fmt-check
-```
-
-Tests use local servers and synthetic identities; provider credentials are not required.
-
-## 📄 License
-
-Licensed under the [Apache License 2.0](LICENSE).
+`mise run test` uses local servers and synthetic identities. Run `mise run generate` after changing the policy types.
