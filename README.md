@@ -12,7 +12,7 @@ Onomazo applies a shared YAML naming policy to devices in Microsoft Intune and J
 
 ## 🚀 Usage
 
-Download the [CLI](https://github.com/woodleighschool/onomazo/releases/latest) for macOS, Linux or Windows. Start with [the example policy](https://github.com/woodleighschool/onomazo/blob/main/config.example.yaml) and export the environment variables it references.
+Download the [CLI](https://github.com/woodleighschool/onomazo/releases/latest) for macOS, Linux or Windows. Start with [the example policy](https://github.com/woodleighschool/onomazo/blob/main/config.example.yaml) and supply the referenced variables through the command's environment.
 
 | Command            | Behaviour                                    |
 | ------------------ | -------------------------------------------- |
@@ -25,16 +25,18 @@ By default, Onomazo reads `config.yaml` in the current directory. Repeat `--conf
 
 ### Previewing Device Names
 
-For the container, put the variables in `.env` and mount the policy read-only.
+Run `onomazo plan` with your policy and read access to the live services. For a container, pass the named variables from the caller and mount the policy read-only.
 
 ```bash
 docker run --rm \
-  --env-file .env \
+  --env MICROSOFT_TENANT_ID --env MICROSOFT_CLIENT_ID --env MICROSOFT_CLIENT_SECRET \
+  --env JAMF_URL --env JAMF_CLIENT_ID --env JAMF_CLIENT_SECRET \
+  --env ENTRA_STAFF_GROUP_ID --env ENTRA_STUDENTS_GROUP_ID \
   --volume "$PWD/config.yaml:/config.yaml:ro" \
   ghcr.io/woodleighschool/onomazo:rolling plan
 ```
 
-Check proposed renames and unresolved devices. Use `--verbose` to see the rule, user and previous attempts for each device. Replace `plan` with `apply` to submit the changes from a fresh inventory. Omitting the command starts `run` and submits renames immediately.
+`plan` shows naming differences across the current inventory, including renames that may already be pending. `apply` reads the inventory again and checks retry history before submitting changes. Keep 1 writer and reuse its state file across runs. Omitting the command starts `run` and submits renames immediately.
 
 ### Reports
 
