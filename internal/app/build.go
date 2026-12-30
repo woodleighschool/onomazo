@@ -114,13 +114,13 @@ func Build(cfg *config.Config, mode BuildMode, logger *slog.Logger) (*Service, e
 		return nil, fmt.Errorf("open rename state: %w", err)
 	}
 	service, err := New(Options{
-		Logger:            logger,
-		Sources:           sources,
-		Identity:          identity,
-		GroupAliases:      groupAliases,
-		Planner:           namePlanner,
-		Ledger:            intentLedger,
-		DeviceDetailsTTL:  cfg.Reconcile.DeviceDetailsTTL.Duration,
+		Logger:       logger,
+		Sources:      sources,
+		Identity:     identity,
+		GroupAliases: groupAliases,
+		Planner:      namePlanner,
+		Ledger:       intentLedger,
+
 		IdentityTTL:       cfg.Reconcile.IdentityTTL.Duration,
 		RenameRetryAfter:  cfg.Reconcile.RenameRetryAfter.Duration,
 		RenameMaxAttempts: cfg.Reconcile.RenameMaxAttempts,

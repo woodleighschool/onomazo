@@ -62,7 +62,6 @@ type Options struct {
 	GroupAliases      map[string][]string
 	Planner           namePlanner
 	Ledger            ledger
-	DeviceDetailsTTL  time.Duration
 	IdentityTTL       time.Duration
 	RenameRetryAfter  time.Duration
 	RenameMaxAttempts int

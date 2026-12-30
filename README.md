@@ -56,7 +56,6 @@ Runtime settings resolve from `ONOMAZO_*` environment variables, then the corres
 | --------------------------------------- | ------------------------------- | -------- |
 | `ONOMAZO_LOG_LEVEL`                     | `log_level`                     | `info`   |
 | `ONOMAZO_RECONCILE_POLL_INTERVAL`       | `reconcile.poll_interval`       | `1m`     |
-| `ONOMAZO_RECONCILE_DEVICE_DETAILS_TTL`  | `reconcile.device_details_ttl`  | `1h`     |
 | `ONOMAZO_RECONCILE_IDENTITY_TTL`        | `reconcile.identity_ttl`        | `15m`    |
 | `ONOMAZO_RECONCILE_RENAME_RETRY_AFTER`  | `reconcile.rename_retry_after`  | `30m`    |
 | `ONOMAZO_RECONCILE_RENAME_MAX_ATTEMPTS` | `reconcile.rename_max_attempts` | `3`      |

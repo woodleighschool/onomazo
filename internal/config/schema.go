@@ -47,10 +47,9 @@ type Identity struct {
 	Groups     map[string][]string `yaml:"groups,omitempty"`
 }
 
-// Reconcile controls polling, cache lifetimes, and rename retry behavior.
+// Reconcile controls polling, the identity cache, and rename retry behavior.
 type Reconcile struct {
 	PollInterval      Duration `yaml:"poll_interval,omitempty"       env:"POLL_INTERVAL"`
-	DeviceDetailsTTL  Duration `yaml:"device_details_ttl,omitempty"  env:"DEVICE_DETAILS_TTL"`
 	IdentityTTL       Duration `yaml:"identity_ttl,omitempty"        env:"IDENTITY_TTL"`
 	RenameRetryAfter  Duration `yaml:"rename_retry_after,omitempty"  env:"RENAME_RETRY_AFTER"`
 	RenameMaxAttempts int      `yaml:"rename_max_attempts,omitempty" env:"RENAME_MAX_ATTEMPTS" jsonschema:"minimum=1"`
@@ -147,6 +146,4 @@ type RulePrograms struct {
 // Duration is a configuration duration parsed with time.ParseDuration.
 type Duration struct {
 	time.Duration
-
-	set bool
 }

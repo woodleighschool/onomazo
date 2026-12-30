@@ -27,11 +27,6 @@ type ledger interface {
 	Observe(state.Key, string, string) (bool, error)
 }
 
-type cachedDevice struct {
-	device      domain.Device
-	refreshedAt time.Time
-}
-
 type cachedUser struct {
 	user        domain.User
 	refreshedAt time.Time
@@ -46,16 +41,14 @@ type Service struct {
 	groupAliases      map[string][]string
 	planner           namePlanner
 	ledger            ledger
-	deviceDetailsTTL  time.Duration
 	identityTTL       time.Duration
 	renameRetryAfter  time.Duration
 	renameMaxAttempts int
 	concurrency       int
 	now               func() time.Time
 
-	devices map[state.Key]cachedDevice
-	users   map[string]cachedUser
-	closer  io.Closer
+	users  map[string]cachedUser
+	closer io.Closer
 }
 
 // Close releases process-level resources such as the file-state writer lock.
@@ -74,7 +67,7 @@ func New(options Options) (*Service, error) {
 	if options.Planner == nil || options.Ledger == nil {
 		return nil, fmt.Errorf("planner and state ledger are required")
 	}
-	if options.DeviceDetailsTTL <= 0 || options.IdentityTTL <= 0 || options.RenameRetryAfter <= 0 {
+	if options.IdentityTTL <= 0 || options.RenameRetryAfter <= 0 {
 		return nil, fmt.Errorf("cache and retry durations must be greater than zero")
 	}
 	if options.RenameMaxAttempts <= 0 || options.Concurrency <= 0 {
@@ -104,13 +97,11 @@ func New(options Options) (*Service, error) {
 		groupAliases:      cloneGroups(options.GroupAliases),
 		planner:           options.Planner,
 		ledger:            options.Ledger,
-		deviceDetailsTTL:  options.DeviceDetailsTTL,
 		identityTTL:       options.IdentityTTL,
 		renameRetryAfter:  options.RenameRetryAfter,
 		renameMaxAttempts: options.RenameMaxAttempts,
 		concurrency:       options.Concurrency,
 		now:               options.Now,
-		devices:           make(map[state.Key]cachedDevice),
 		users:             make(map[string]cachedUser),
 	}, nil
 }
@@ -120,13 +111,12 @@ func (s *Service) Reconcile(ctx context.Context, apply bool) (result []Result, r
 	now := s.now().UTC()
 	done := s.stage(ctx, "Fetching device inventories")
 	defer func() { done(runErr) }()
-	fresh, err := s.listDevices(ctx)
+	devices, err := s.listDevices(ctx)
 	if err != nil {
 		done(err)
 		return nil, err
 	}
-	done(nil, "detail", humanize.Comma(int64(len(fresh)))+" devices")
-	devices := s.refreshDevices(fresh, now)
+	done(nil, "detail", humanize.Comma(int64(len(devices)))+" devices")
 	done = s.stage(ctx, "Resolving identities")
 	users, err := s.resolveUsers(ctx, devices, now)
 	if err != nil {
@@ -201,33 +191,6 @@ func (s *Service) listDevices(ctx context.Context) ([]domain.Device, error) {
 		devices = append(devices, source...)
 	}
 	return devices, nil
-}
-
-func (s *Service) refreshDevices(fresh []domain.Device, now time.Time) []domain.Device {
-	active := make(map[state.Key]struct{}, len(fresh))
-	devices := make([]domain.Device, 0, len(fresh))
-	for _, incoming := range fresh {
-		key := deviceKey(incoming)
-		active[key] = struct{}{}
-		cached, found := s.devices[key]
-		identityChanged := found && (cached.device.SerialNumber != incoming.SerialNumber ||
-			cached.device.UserID != incoming.UserID ||
-			cached.device.Platform != incoming.Platform)
-		if !found || identityChanged || !now.Before(cached.refreshedAt.Add(s.deviceDetailsTTL)) {
-			cached = cachedDevice{device: incoming, refreshedAt: now}
-		} else {
-			cached.device.CurrentName = incoming.CurrentName
-			cached.device.LastSeenAt = incoming.LastSeenAt
-		}
-		s.devices[key] = cached
-		devices = append(devices, cached.device)
-	}
-	for key := range s.devices {
-		if _, exists := active[key]; !exists {
-			delete(s.devices, key)
-		}
-	}
-	return devices
 }
 
 func (s *Service) resolveUsers(

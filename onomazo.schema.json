@@ -290,14 +290,6 @@
             "1h"
           ]
         },
-        "device_details_ttl": {
-          "type": "string",
-          "examples": [
-            "1m",
-            "15m",
-            "1h"
-          ]
-        },
         "identity_ttl": {
           "type": "string",
           "examples": [

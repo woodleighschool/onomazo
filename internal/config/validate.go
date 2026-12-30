@@ -17,36 +17,18 @@ const supportedVersion = 1
 
 var identifierPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
-func (c *Config) applyDefaults() {
-	if c.LogLevel == "" {
-		c.LogLevel = "info"
-	}
-	if !c.Reconcile.PollInterval.set {
-		c.Reconcile.PollInterval.Duration = time.Minute
-	}
-	if !c.Reconcile.DeviceDetailsTTL.set {
-		c.Reconcile.DeviceDetailsTTL.Duration = time.Hour
-	}
-	if !c.Reconcile.IdentityTTL.set {
-		c.Reconcile.IdentityTTL.Duration = 15 * time.Minute
-	}
-	if !c.Reconcile.RenameRetryAfter.set {
-		c.Reconcile.RenameRetryAfter.Duration = 30 * time.Minute
-	}
-	if c.Reconcile.RenameMaxAttempts == 0 {
-		c.Reconcile.RenameMaxAttempts = 3
-	}
-	if c.Reconcile.Concurrency == 0 {
-		c.Reconcile.Concurrency = 4
-	}
-	if c.State.Type == "" {
-		c.State.Type = "memory"
-	}
-	if c.Naming.Collisions.Disambiguate.Type == "" {
-		c.Naming.Collisions.Disambiguate.Type = "sequence"
-	}
-	if c.Naming.Collisions.Disambiguate.Separator == "" {
-		c.Naming.Collisions.Disambiguate.Separator = "-"
+func defaultConfig() Config {
+	return Config{
+		LogLevel: "info",
+		Reconcile: Reconcile{
+			PollInterval:      Duration{time.Minute},
+			IdentityTTL:       Duration{15 * time.Minute},
+			RenameRetryAfter:  Duration{30 * time.Minute},
+			RenameMaxAttempts: 3,
+			Concurrency:       4,
+		},
+		State:  State{Type: "memory"},
+		Naming: Naming{Collisions: Collisions{Disambiguate: Disambiguation{Type: "sequence", Separator: "-"}}},
 	}
 }
 
@@ -235,7 +217,6 @@ func (c *Config) validateReconcile() error {
 		value time.Duration
 	}{
 		{"poll_interval", c.Reconcile.PollInterval.Duration},
-		{"device_details_ttl", c.Reconcile.DeviceDetailsTTL.Duration},
 		{"identity_ttl", c.Reconcile.IdentityTTL.Duration},
 		{"rename_retry_after", c.Reconcile.RenameRetryAfter.Duration},
 	}

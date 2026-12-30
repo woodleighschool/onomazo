@@ -324,3 +324,51 @@ func TestLoadRejectsAmbiguousOverlay(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileLimits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	base := writeConfigFile(t, dir, "base.yaml", validConfig)
+	cfg, err := load([]string{base}, standardEnvironment())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reconcile.Concurrency != 4 || cfg.Reconcile.RenameMaxAttempts != 3 {
+		t.Fatalf("unexpected defaults: %+v", cfg.Reconcile)
+	}
+	for _, key := range []string{"concurrency", "rename_max_attempts"} {
+		name := "ONOMAZO_RECONCILE_" + strings.ToUpper(key)
+		zero := writeConfigFile(t, dir, key+".yaml", "reconcile:\n  "+key+": 0\n")
+		paths := []string{base, zero}
+		if _, err := load(paths, standardEnvironment()); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("accepted zero %s from YAML: %v", key, err)
+		}
+		env := standardEnvironment()
+		env[name] = "2"
+		if _, err := load(paths, env); err != nil {
+			t.Errorf("environment did not take precedence: %v", err)
+		}
+		env[name] = "0"
+		if _, err := load([]string{base}, env); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("accepted zero %s from environment: %v", key, err)
+		}
+	}
+}
+
+func TestNullOverlayDoesNotResetInterval(t *testing.T) {
+	t.Parallel()
+	base := writeConfigFile(t, t.TempDir(), "base.yaml", validConfig)
+	overlay := writeConfigFile(t, t.TempDir(), "overlay.yaml", "reconcile:\n  poll_interval: null\n")
+	if _, err := load([]string{base, overlay}, standardEnvironment()); err == nil || !strings.Contains(err.Error(), "poll_interval") {
+		t.Fatalf("null poll interval: %v", err)
+	}
+}
+
+func TestRejectsNullListItem(t *testing.T) {
+	t.Parallel()
+	data := strings.Replace(validConfig, "[macos, ios, windows]", "[macos, null, ios, windows]", 1)
+	path := writeConfigFile(t, t.TempDir(), "policy.yaml", data)
+	if _, err := load([]string{path}, standardEnvironment()); err == nil || !strings.Contains(err.Error(), "list item") {
+		t.Fatalf("null list item: %v", err)
+	}
+}

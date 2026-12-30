@@ -141,7 +141,7 @@ func TestReconcileSeparatesProviderNamespaces(t *testing.T) {
 	}
 }
 
-func TestReconcileRefreshesPrimaryUserImmediatelyAndStableDetailsOnTTL(t *testing.T) {
+func TestReconcileUsesLatestDeviceDetailsAndCachesIdentities(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, time.July, 31, 0, 0, 0, 0, time.UTC)
 	source := &fakeSource{name: "fixture"}
@@ -154,48 +154,33 @@ func TestReconcileRefreshesPrimaryUserImmediatelyAndStableDetailsOnTTL(t *testin
 			planned = append(planned, append([]planner.Record(nil), records...))
 			return []planner.Item{unmanagedItem(records[0])}, nil
 		}},
-		Ledger:           &spyLedger{},
-		DeviceDetailsTTL: 10 * time.Minute,
-		IdentityTTL:      time.Hour,
-		Now:              func() time.Time { return now },
+		Ledger:      &spyLedger{},
+		IdentityTTL: time.Hour,
+		Now:         func() time.Time { return now },
 	})
 
 	source.devices = []domain.Device{fixtureDevice("FIRST", "MODEL-A", "user-1")}
 	mustReconcile(t, service, false)
 	now = now.Add(time.Minute)
 	source.devices = []domain.Device{fixtureDevice("SECOND", "MODEL-B", "user-1")}
+	source.devices[0].EnrolledAt = now
+	source.devices[0].OSVersion = "27.1"
 	mustReconcile(t, service, false)
 	now = now.Add(time.Minute)
 	source.devices = []domain.Device{fixtureDevice("THIRD", "MODEL-C", "user-2")}
 	mustReconcile(t, service, false)
-	now = now.Add(9 * time.Minute)
-	source.devices = []domain.Device{fixtureDevice("FOURTH", "MODEL-D", "user-2")}
-	mustReconcile(t, service, false)
-
 	if got, want := len(identity.calls), 2; got != want {
 		t.Fatalf("identity calls = %d, want %d", got, want)
 	}
 	if got, want := identity.calls, [][]string{{"user-1"}, {"user-2"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("identity identifiers = %#v, want %#v", got, want)
 	}
-	if got, want := planned[1][0].Device.CurrentName, "SECOND"; got != want {
-		t.Errorf("current name before details TTL = %q, want %q", got, want)
+	if device := planned[1][0].Device; device.CurrentName != "SECOND" || device.Model != "MODEL-B" ||
+		!device.EnrolledAt.Equal(now.Add(-time.Minute)) || device.OSVersion != "27.1" {
+		t.Errorf("re-enrolment did not reach the planner: %+v", device)
 	}
-	if got, want := planned[1][0].Device.Model, "MODEL-A"; got != want {
-		t.Errorf("model before details TTL = %q, want %q", got, want)
-	}
-	if got, want := planned[2][0].Device.Model, "MODEL-C"; got != want {
-		t.Errorf("model after primary user change = %q, want %q", got, want)
-	}
-	if got, want := planned[3][0].Device.Model, "MODEL-C"; got != want {
-		t.Errorf("model before refreshed TTL = %q, want %q", got, want)
-	}
-
-	now = now.Add(time.Minute)
-	source.devices = []domain.Device{fixtureDevice("FIFTH", "MODEL-E", "user-2")}
-	mustReconcile(t, service, false)
-	if got, want := planned[4][0].Device.Model, "MODEL-E"; got != want {
-		t.Errorf("model at details TTL = %q, want %q", got, want)
+	if got := planned[2][0].Device.Model; got != "MODEL-C" {
+		t.Errorf("model after primary user change = %q", got)
 	}
 }
 
@@ -582,9 +567,6 @@ func (l *spyLedger) Observe(state.Key, string, string) (bool, error) {
 
 func newTestService(t *testing.T, options Options) *Service {
 	t.Helper()
-	if options.DeviceDetailsTTL == 0 {
-		options.DeviceDetailsTTL = time.Hour
-	}
 	if options.IdentityTTL == 0 {
 		options.IdentityTTL = time.Hour
 	}
