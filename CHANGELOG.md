@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.3](https://github.com/woodleighschool/onomazo/compare/v0.2.2...v0.2.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **cli:** highlight report field labels ([cd2a2ad](https://github.com/woodleighschool/onomazo/commit/cd2a2ad7f5cb4bff88773d7ef5c2974228d061be))
+* **go:** update module cel.dev/cel-go (v0.33.4 → v0.33.5) ([#177](https://github.com/woodleighschool/onomazo/issues/177)) ([0e5f051](https://github.com/woodleighschool/onomazo/commit/0e5f051079c9e6587642c374449570e300172e27))
+* **go:** update module charm.land/bubbletea/v2 (v2.4.1 → v2.4.2) ([#186](https://github.com/woodleighschool/onomazo/issues/186)) ([ba80adb](https://github.com/woodleighschool/onomazo/commit/ba80adbb80756f8a8629dfb95c5a85c5149923e1))
+* **go:** update module github.com/mattn/go-runewidth (v0.0.33 → v0.0.34) ([#181](https://github.com/woodleighschool/onomazo/issues/181)) ([61a8f3f](https://github.com/woodleighschool/onomazo/commit/61a8f3f8bb40dfdcc46c9233d1b2553b25c7bef7))
+* **go:** update module github.com/microsoftgraph/msgraph-sdk-go (v1.108.0 → v1.109.0) ([#175](https://github.com/woodleighschool/onomazo/issues/175)) ([2138c1e](https://github.com/woodleighschool/onomazo/commit/2138c1e19e340c0832892fbdd3551a3a98bdff8e))
+* **inventory:** use current device details and validate reconciliation limits ([80a21d1](https://github.com/woodleighschool/onomazo/commit/80a21d1d9ea1533ad471cb53a3385923b71dd0f1))
+* recover interrupted renames and allow retrying one failed device ([abed497](https://github.com/woodleighschool/onomazo/commit/abed4972c06cb34f7d4a50892cf86dd165fa960e))
+* track rename attempts at dispatch and report pending retries ([d97c06f](https://github.com/woodleighschool/onomazo/commit/d97c06fba657f1df4ca3f329e5449e1c882f494f))
+
 ## [0.2.2](https://github.com/woodleighschool/onomazo/compare/v0.2.1...v0.2.2) (2026-12-17)
 
 
