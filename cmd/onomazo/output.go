@@ -162,19 +162,19 @@ func writeDevice(text *strings.Builder, style textStyle, result app.Result, opti
 	}
 	fmt.Fprintf(text, "%s %s (%s)\n", style.result(mark, attribute, device), name, outcome)
 	if options.verbose && result.Rule != "" {
-		fmt.Fprintf(text, "  Rule: %s\n", humanText(result.Rule))
+		fmt.Fprintln(text, "  "+style.label("Rule"), humanText(result.Rule))
 	}
 	if options.verbose && result.User != "" {
-		fmt.Fprintf(text, "  User: %s\n", humanText(result.User))
+		fmt.Fprintln(text, "  "+style.label("User"), humanText(result.User))
 	}
 	if result.Status == planner.StatusInvalid && result.DesiredName != "" {
-		fmt.Fprintf(text, "  Desired name: %s\n", strconv.Quote(result.DesiredName))
+		fmt.Fprintln(text, "  "+style.label("Desired name"), strconv.Quote(result.DesiredName))
 	}
 	if result.Reason != "" && (options.verbose || result.Status == planner.StatusInvalid || result.Status == planner.StatusUnresolved) {
 		fmt.Fprintf(text, "  %s\n", humanText(result.Reason))
 	}
 	if options.verbose && result.Attempts > 0 {
-		fmt.Fprintf(text, "  Attempts: %d\n", result.Attempts)
+		fmt.Fprintln(text, "  "+style.label("Attempts"), result.Attempts)
 	}
 	if result.Error != "" {
 		fmt.Fprintf(text, "  %s\n", style.paint(humanText(result.Error), color.FgHiRed))
